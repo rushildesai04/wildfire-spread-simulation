@@ -1,0 +1,16 @@
+# Parameters for `python -m wildfire.modeling predict --model external_physics --model-config <this>`.
+# No simulator ships with this repo. Point `command` at a wrapper that reads
+# {bundle}/bundle.json and writes {output} (arrival_time_h.tif, hours after as_of; NaN = not reached).
+# Simulators often need their own environment (e.g. pyretechnics: Python 3.11 + NumPy 1.26).
+name: my_simulator
+version: "0.1"
+command: ["/path/to/sim-env/bin/python", "/path/to/wrapper.py", "{bundle}", "{output}"]
+output: arrival_time_h          # or burn_probability for ensembles
+timeout_s: 3600
+workdir: data/physics_runs      # keep bundles + simulator logs for inspection
+inputs_map:
+  fuel_model: {layer: fbfm40, band: fbfm40}   # landfire_lfps naming; local_raster example uses {layer: fuels, band: fbfm40}
+  fuel_model_system: scott_burgan_40
+  ignition: {layer: active_fire, band: active_fire}
+  weather_layer: weather        # must be a FORECAST issued <= as_of (e.g. hrrr_aws)
+  canopy: []                    # e.g. [{layer: canopy, band: cbh}, {layer: canopy, band: cbd}]

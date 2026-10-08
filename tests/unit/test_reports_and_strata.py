@@ -1,0 +1,95 @@
+"""Report grouping by strata, pooled calibration, scene descriptors."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import numpy as np
+import pytest
+
+from tests.conftest import AS_OF, make_layer
+from wildfire.core.layers import BandInfo, Layer, ValueKind
+from wildfire.core.scene import SceneSpec, WildfireScene
+from wildfire.core.temporal import AvailabilityBasis, TemporalInfo, TemporalKind
+from wildfire.evaluation.evaluator import EvaluationRecord
+from wildfire.evaluation.reports import bin_value, pooled_ece, record_key, summarize
+from wildfire.evaluation.strata import scene_strata
+
+
+def _rec(
+    model: str, iou: float | None, slope_std: float, bins: list[tuple[int, float, float]]
+) -> EvaluationRecord:
+    return EvaluationRecord(
+        experiment_id="e",
+        scene_id="s",
+        fire_id="f",
+        as_of=AS_OF.isoformat(),
+        year=2021,
+        region=None,
+        ecosystem=None,
+        horizon_h=24,
+        model_name=model,
+        model_version="0",
+        model_family="baseline",
+        prediction_kind="binary",
+        target_layer="t",  # type: ignore[arg-type]
+        current_fire_layer=None,
+        threshold=0.5,
+        n_eval_pixels=10,
+        metrics={"iou": iou},
+        strata={"slope_std_deg": slope_std},
+        reliability=bins,
+    )
+
+
+def test_bin_value() -> None:
+    assert bin_value(3, [5, 15]) == "[-inf, 5)"
+    assert bin_value(12, [5, 15]) == "[5, 15)"
+    assert bin_value(40, [5, 15]) == "[15, inf)"
+    assert bin_value(None, [5]) is None
+
+
+def test_summarize_by_strata_and_undefined_metrics_excluded() -> None:
+    recs = [_rec("m", 0.5, 3.0, [(1, 0.9, 1.0)]), _rec("m", None, 3.0, [(1, 0.1, 1.0)])]
+    rows = summarize(recs, by=["model_name", "strata.slope_std_deg"], metrics=["iou"])
+    assert rows[0]["iou"] == 0.5 and rows[0]["iou_n"] == 1 and rows[0]["n_records"] == 2
+    assert record_key(recs[0], "strata.slope_std_deg") == 3.0
+    # pooled over pixels: (0 + 1) / 10 = 0.1; averaging per-record ECEs would give 0.5
+    recs2 = [_rec("m", 0.5, 3.0, [(9, 9 * 0.5, 9 * 0.5)]), _rec("m", 0.5, 3.0, [(1, 1.0, 0.0)])]
+    assert pooled_ece(recs2) == pytest.approx(0.1)
+
+
+def test_scene_strata(spec: SceneSpec) -> None:
+    g = spec.grid
+    slope = make_layer("slope", g, data=np.full((1, *g.shape), 10.0, np.float32))
+    fuels_data = np.full((1, *g.shape), 102, np.int32)
+    fuels_data[0, 0, :3] = 165
+    fuels = make_layer("fuels", g, ValueKind.CATEGORICAL, data=fuels_data)
+    fc = TemporalInfo(
+        kind=TemporalKind.FORECAST,
+        issued_at=AS_OF - timedelta(hours=3),
+        available_at=AS_OF - timedelta(hours=1),
+        valid_start=AS_OF,
+        valid_end=AS_OF + timedelta(hours=3),
+        availability_basis=AvailabilityBasis.ASSUMED_LATENCY,
+    )
+    w = Layer(
+        meta=slope.meta.model_copy(
+            update={
+                "name": "weather",
+                "temporal": fc,
+                "bands": (
+                    BandInfo(name="wind_speed_f01", units="m s-1"),
+                    BandInfo(name="wind_speed_f02", units="m s-1"),
+                ),
+            }
+        ),
+        data=np.stack([np.full(g.shape, 4.0), np.full(g.shape, 8.0)]).astype(np.float32),
+        valid=np.ones((2, *g.shape), bool),
+    )
+    scene = WildfireScene(spec=spec, layers={x.meta.name: x for x in (slope, fuels, w)})
+    st = scene_strata(scene.inputs())
+    assert st["slope_mean_deg"] == 10.0 and st["slope_std_deg"] == 0.0
+    assert st["fuel_majority_class"] == 102
+    assert st["wind_speed_mean_ms"] == 6.0 and st["wind_speed_max_ms"] == 8.0
+    assert st["elevation_range_m"] is None  # absent layer -> None, not 0

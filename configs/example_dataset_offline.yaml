@@ -1,0 +1,21 @@
+# Multi-scene dataset on the synthetic fixtures (offline).
+#   python -m wildfire.data build-dataset --config configs/example_dataset_offline.yaml
+#   python -m wildfire.evaluation split --index data/datasets/synthetic_offline/index.jsonl \
+#       --strategy held_out_fire --test-groups fixture_fire_b --out data/splits/synthetic.json
+dataset:
+  name: synthetic_offline
+template: example_offline.yaml          # relative to this file
+fires:
+  - fire_id: fixture_fire_a
+    region: synthetic_west
+    ecosystem: synthetic
+    bbox: [-120.165, 38.735, -120.150, 38.765]
+    as_of:
+      start: "2021-08-26T12:00:00Z"
+      end: "2021-08-27T00:00:00Z"
+      step_hours: 12
+  - fire_id: fixture_fire_b
+    region: synthetic_east
+    ecosystem: synthetic
+    bbox: [-120.150, 38.735, -120.135, 38.765]
+    as_of_list: ["2021-08-27T00:00:00Z"]

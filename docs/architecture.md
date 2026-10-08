@@ -1,0 +1,3 @@
+# Architecture
+
+Consolidated into [TECHNICAL_ARCHITECTURE.md](TECHNICAL_ARCHITECTURE.md) (2026-10-08).

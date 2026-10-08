@@ -1,0 +1,16 @@
+# Channel layout for learning (see src/wildfire/modeling/tensors.py).
+# Fixed order => every scene yields the same (C, H, W) tensor; absent layers are all-invalid.
+channels:
+  - {layer: elevation, band: elevation}
+  - {layer: slope, band: slope}
+  - {layer: aspect, band: aspect}
+  - layer: fuels
+    band: fbfm40
+    encoding: one_hot
+    classes: [91, 92, 93, 98, 99, 101, 102, 103, 104, 105, 106, 107, 108, 109, 121, 122, 123, 124,
+              141, 142, 143, 144, 145, 146, 147, 148, 149, 161, 162, 163, 164, 165,
+              181, 182, 183, 184, 185, 186, 187, 188, 189, 201, 202, 203, 204]
+  - {layer: optical_red, band: red}
+  - {layer: active_fire, band: active_fire}
+include_valid_channels: true
+fill_value: 0.0

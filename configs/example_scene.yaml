@@ -1,0 +1,77 @@
+# Live example: Caldor Fire (California, 2021) near Kyburz/Strawberry, ~9 x 11 km box.
+#   python -m wildfire.data ingest --config configs/example_scene.yaml
+# Keyless providers run as-is. Keyed providers are recorded as MISSING (not errors) until
+# their environment variables are set (see .env.example):
+#   FIRMS_MAP_KEY  -> active_fire + targets      LANDFIRE_EMAIL -> fuels, canopy (if required by LFPS)
+
+scene:
+  scene_id: caldor_2021-08-29T00
+  fire_id: caldor_2021
+  region: ONCC
+  ecosystem: null
+  as_of: "2021-08-29T00:00:00Z"
+  bbox: [-120.20, 38.70, -120.10, 38.80]
+  crs: auto_utm
+  resolution_m: 30
+  target_horizons_h: [24]
+
+temporal_policy:
+  # LANDFIRE releases lag their landscape-condition year; "condition_date" admits a
+  # pre-fire vintage released later (flagged released_after_as_of). Use "release_date"
+  # for strictly operational experiments.
+  versioned_static_rule: condition_date
+
+layers:
+  - name: optical
+    provider: sentinel2_earthsearch
+    params:
+      bands: [blue, green, red, nir, swir16, swir22]
+      selection: composite          # per-pixel most recent clear observation
+      lookback_days: 20
+      max_candidates: 6
+      assumed_latency_hours: 24     # assumption, not a reported publication time
+
+  - name: elevation
+    provider: copernicus_dem_earthsearch
+    required: true
+
+  - name: goes_fire
+    provider: goes_fdc
+    params: {satellite: goes17, lookback_hours: 6}
+
+  - name: weather                 # hourly forecast issued <= as_of (physics needs a FORECAST)
+    provider: hrrr_aws
+    params:
+      variables: [UGRD, VGRD, TMP, RH, GUST, APCP]
+      lead_hours_step: 3
+      assumed_latency_hours: 2.0
+
+  - name: canopy                  # continuous CC/CH/CBH/CBD -> layer "canopy"; FBFM40 -> layer "fbfm40"
+    provider: landfire_lfps
+    params:
+      version: LF2020             # condition year 2020: pre-fire for a 2021 fire
+      layers: {fbfm40: FBFM40, canopy_cover: CC, canopy_height: CH, canopy_base_height: CBH, canopy_bulk_density: CBD}
+      # release_date: "YYYY-MM-DDT00:00:00Z"   # REQUIRED: LANDFIRE publishes no official
+      #   release dates; declare the date you can document. Until set, layer is recorded MISSING.
+
+  - name: weather_daily
+    provider: gridmet
+    params:
+      variables: [fm100, fm1000, vs, th, tmmx, rmin, pr, erc]
+      days: 3
+
+  - name: fire_history
+    provider: nifc_fire_history
+    params: {lookback_years: 40}
+
+  - name: active_fire
+    provider: firms
+    params:
+      mode: api
+      source: VIIRS_SNPP_SP
+      lookback_hours: 24
+      assumed_latency_hours: 3
+
+derived:
+  - kind: slope_aspect
+    source: elevation

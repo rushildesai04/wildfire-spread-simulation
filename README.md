@@ -1,0 +1,216 @@
+# Multimodal Wildfire Intelligence
+
+Research code for a graduate computer vision project: learn a shared spatial representation
+of the environment around a wildfire (optical imagery, terrain, fuels, thermal/active-fire
+observations, weather), predict the near-term spatial fire state, and compare the learned
+forecast with physics-based spread and a hybrid of the two, under held-out fires, years,
+regions, and ecosystems.
+
+This repository currently contains the data foundation (scene construction, providers,
+alignment, caching, provenance, leakage checks), model/physics/evaluation contracts, one
+reference baseline, and tests. **There is no trained research model and there are no
+research results yet.**
+
+## 1. Research objective
+
+For a fire at reference time `as_of`, build an aligned multimodal *scene* and predict which
+cells burn in `(as_of, as_of + Δ]`. Compare: (1) learned multimodal models, (2) physics-based
+spread, (3) hybrids, all scored identically against observed fire progression. The central
+methodological risk is spatial/temporal leakage, which this codebase treats as a hard error
+rather than a convention (see §11).
+
+## 2. Architecture
+
+```
+YAML config ─► wildfire.data (providers → raw cache → alignment → derived layers)
+                    │
+                    ▼
+              WildfireScene  (wildfire.core: one grid, inputs vs targets, provenance, as_of checks)
+                    │  scene.inputs()  ← models never receive targets
+                    ▼
+            wildfire.modeling ─► SpatialPrediction (learned | physics | hybrid | baseline)
+                    │
+                    ▼
+            wildfire.evaluation ─► EvaluationRecord (metrics + fire/region/year/ecosystem/horizon/model)
+```
+
+`data`, `modeling`, and `evaluation` depend only on `core`, never on each other; a test
+enforces this. Details: [docs/TECHNICAL_ARCHITECTURE.md](docs/TECHNICAL_ARCHITECTURE.md).
+
+## 3. Repository layout
+
+```
+configs/                    example_offline.yaml (fixtures, no network), example_scene.yaml (live)
+docs/                       TECHNICAL_ARCHITECTURE.md, data_sources.md, agent_log.md
+scripts/make_fixtures.py    regenerates the committed synthetic fixtures
+src/wildfire/
+  core/                     grid, temporal rules, layers, scene, prediction, IO, paths
+  data/                     config, pipeline, alignment, terrain, derived, cache, http, CLI
+    providers/              sentinel2, copernicus_dem, firms, local_raster (+ STAC client, raster I/O)
+  modeling/                 interfaces (model/physics/hybrid protocols), baselines, registry, CLI
+  evaluation/               metrics, evaluator, splits, reports, CLI
+tests/unit/, tests/integration/, tests/fixtures/synthetic/
+data/                       local data root (git-ignored)
+```
+
+## 4. Local setup
+
+Python 3.11+ (developed and tested on 3.12.x, macOS arm64). rasterio wheels bundle GDAL, so no
+system GDAL install is needed.
+
+```bash
+uv sync --extra dev && source .venv/bin/activate     # exact versions from uv.lock
+# or, without uv: python3.12 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
+cp .env.example .env   # keyed providers only (FIRMS, LANDFIRE); then: set -a; source .env; set +a
+```
+
+On NYU HPC / Colab the same commands work; set `WILDFIRE_DATA_DIR` to scratch storage.
+
+## 5. Ingest a sample scene
+
+Offline, on committed synthetic fixtures (no network, no keys):
+
+```bash
+python -m wildfire.data ingest --config configs/example_offline.yaml --overwrite
+python -m wildfire.data inspect data/scenes/synthetic_fixture_2021-08-27T00
+python -m wildfire.modeling predict --scene data/scenes/synthetic_fixture_2021-08-27T00 --model persistence
+python -m wildfire.evaluation evaluate --scene data/scenes/synthetic_fixture_2021-08-27T00 \
+    --experiment-id smoke --predictions data/predictions/synthetic_fixture_2021-08-27T00/*.json
+```
+
+Live (Caldor Fire 2021; ~2.5 min, tens of MB of windowed downloads):
+
+```bash
+python -m wildfire.data ingest --config configs/example_scene.yaml
+```
+
+Keyless layers (Sentinel-2 composite, Copernicus DEM, GOES fire, gridMET, fire history,
+slope/aspect) are built immediately. Keyed layers are recorded under `missing` with the reason
+until their key is set (see "API keys" below); without `FIRMS_MAP_KEY` there are no targets.
+The newest Sentinel-2 acquisition over Caldor is 0.2 % clear (smoke); the default
+`latest_clear`/`composite` selection skips it and logs every candidate's in-scene clear fraction.
+
+### Datasets, splits, normalisation, physics
+
+```bash
+# fires from the NIFC incident catalogue -> dataset config (boxes centred on point of origin)
+python -m wildfire.data fire-catalog --state US-CA --year 2021 --min-acres 100000 \
+    --name ca_2021 --template example_scene.yaml --out configs/ca_2021.yaml
+python -m wildfire.data build-dataset --config configs/ca_2021.yaml          # resumable
+python -m wildfire.evaluation split --index data/datasets/ca_2021/index.jsonl \
+    --strategy held_out_fire --test-fraction 0.3 --seed 0 --buffer-km 20 --out data/splits/ca_2021.json
+python -m wildfire.modeling fit-normalization --index data/datasets/ca_2021/index.jsonl \
+    --split data/splits/ca_2021.json --tensor-spec configs/tensor_spec_example.yaml --out data/norm/ca_2021.json
+python -m wildfire.modeling predict --scene <scene_dir> --model external_physics \
+    --model-config configs/physics_external_example.yaml           # once a simulator is chosen
+```
+
+Offline equivalent of the dataset steps: `configs/example_dataset_offline.yaml`.
+
+### API keys (add last)
+
+| Variable | Needed for | Without it |
+|---|---|---|
+| `FIRMS_MAP_KEY` | `firms` API mode: active-fire input and **all targets** | layer recorded missing; no targets |
+| `LANDFIRE_EMAIL` | `landfire_lfps` (LFPS job submission requires an email; see data_sources.md) | layer recorded missing |
+
+Everything else is anonymous. Set keys in `.env` (`set -a; source .env; set +a`) and re-run
+`pytest -m live` plus the live example.
+
+The `-v` flag on any CLI enables debug logging. Logs state what is searched, downloaded,
+read from cache, aligned, missing, and where the scene was written.
+
+## 6. Caching and storage
+
+```
+data/raw/<provider>/<dataset>/<item>/<file>[.provenance.json]   clipped source bytes, native CRS
+data/scenes/<scene_id>/scene.json + inputs/*.tif + targets/*.tif aligned scene
+data/predictions/<scene_id>/<model>__<h>h.{tif,json}
+data/evaluations/<experiment_id>/records.jsonl
+```
+
+Raw files are windowed clips of the source (never whole tiles), stored with a sidecar holding
+URL, checksum, retrieval time, source CRS/resolution/bounds. A cache entry is reused only if
+its checksum still matches; otherwise it is re-fetched. Paths are deterministic functions of
+provider, dataset, item ID, and target grid, so re-running a config reuses data. Scenes
+are written to a staging directory and swapped in; `--overwrite` is required to replace one.
+
+## 7. Tests
+
+```bash
+pytest                 # offline suite (default deselects live tests)
+pytest -m live         # hits Earth Search / AWS (and FIRMS if FIRMS_MAP_KEY is set)
+ruff check src tests && ruff format --check src tests && mypy
+```
+
+## 8. Implemented providers
+
+| Modality | Providers |
+|---|---|
+| optical | `sentinel2_earthsearch`, `landsat_c2l2_planetary` |
+| thermal | `landsat_c2l2_planetary` (`_lst`, K), `goes_fdc` (5-min fire detections/FRP) |
+| terrain | `copernicus_dem_earthsearch` (global), `usgs_3dep_planetary` (US, 10 m); derived `slope`, `aspect` |
+| fuels / canopy / vegetation | `landfire_lfps` |
+| weather | `hrrr_aws` (forecast issued ≤ as_of), `gridmet` (daily, incl. dead fuel moisture fm100/fm1000) |
+| fire observations + labels | `firms` (VIIRS; inputs and targets), `goes_fdc` |
+| disturbance history | `nifc_fire_history` (years since burn, burn count) |
+| anything else | `local_raster` (declared metadata) |
+Full details, limitations, and verification notes: [docs/data_sources.md](docs/data_sources.md).
+
+## 9. Planned providers
+
+SMAP soil moisture (needs Earthdata login), a gridded live-fuel-moisture product, MODIS.
+Daily perimeter progression is not available from the public NIFC layers (final perimeters
+only). See [docs/data_sources.md](docs/data_sources.md).
+
+## 10. Known limitations
+
+* No physics simulator is bundled (adapter + bundle format exist; the choice is open).
+* No learned research model; `tensors.py` provides the input layout and normalisation only.
+* `available_at` is an *assumed* latency for Sentinel-2 (24 h), Landsat (7 d), FIRMS (3 h),
+  HRRR (2 h), gridMET (24 h); GOES uses reported creation times.
+* FIRMS live API and LANDFIRE live jobs untested until keys are added.
+* Optical masks (SCL, QA_PIXEL) have no smoke class.
+* FIRMS footprints are axis-aligned rectangles (true VIIRS footprints are rotated and grow
+  off-nadir). Absence of detection is not absence of fire (cloud, smoke, overpass gaps).
+* Labels are FIRMS detections, not mapped perimeters; targets are "active-fire detected in
+  window", not "burned area".
+* Spatial buffers in splits use an equirectangular bbox distance (fine for 1-200 km).
+* Copernicus DEM is a surface model (includes some canopy) referenced to EGM2008.
+* Aspect is relative to grid north (UTM convergence not corrected).
+
+## 11. Leakage and generalization warning
+
+Read this before writing any training code.
+
+* **Temporal.** Every layer records valid time, availability time, and how availability was
+  determined. Inputs available after `as_of` are rejected when the scene is built *and* when
+  it is loaded. Exemptions must be listed in `temporal_policy.exempt_layers` and are flagged in
+  every downstream record. Watch for products that encode the fire itself: a LANDFIRE fuels
+  release from after the fire contains its burn scar; daily weather aggregates (gridMET) for
+  the as_of day include hours after as_of.
+* **Spatial.** Never split pixels, patches, or scenes of one fire between train and test.
+  `wildfire.evaluation.splits` assigns whole fires (held-out fire/year/region/ecosystem) and
+  provides no random cell split. Report results on held-out splits next to any random-split
+  number so the gap is visible.
+* **Model access.** Models receive `scene.inputs()`, which does not contain targets.
+
+## 12. Where model code goes
+
+`src/wildfire/modeling/`. Implement `WildfireModel`, `PhysicsSpreadModel`, or `HybridModel`
+from `interfaces.py`, register runnable models in `registry.py`. `tensors.py` turns scenes into
+fixed-layout arrays with train-only normalisation; `physics/` holds the simulator bundle and
+external-process adapter. Planned subpackages (`encoders/`, `fusion/`, `heads/`, `hybrid/`)
+are created when there is code for them. `baselines.py` holds the persistence baseline.
+
+## 13. Where evaluation code goes
+
+`src/wildfire/evaluation/`: `metrics.py` (IoU/Dice/precision/recall, Brier, ECE, boundary
+distances), `evaluator.py` (scene-level comparison producing `EvaluationRecord`s with regime
+`strata`), `strata.py`, `splits.py` (fire-level splits + spatiotemporal buffer), `reports.py`
+(aggregation by any metadata key or `strata.<name>`, pooled calibration).
+
+## Agent use
+
+This project follows the course Agent Track. Log agent-assisted work in
+[docs/agent_log.md](docs/agent_log.md).

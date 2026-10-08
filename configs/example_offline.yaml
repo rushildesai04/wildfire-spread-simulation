@@ -1,0 +1,73 @@
+# Offline vertical slice on committed synthetic fixtures (no network, no keys).
+#   python -m wildfire.data ingest --config configs/example_offline.yaml --overwrite
+# Relative paths resolve against this file's directory.
+# NOTE: values in the fixtures are synthetic; this config tests plumbing, not science.
+
+scene:
+  scene_id: synthetic_fixture_2021-08-27T00
+  fire_id: synthetic_fixture_fire
+  region: synthetic
+  ecosystem: synthetic
+  as_of: "2021-08-27T00:00:00Z"
+  bbox: [-120.165, 38.735, -120.135, 38.765]   # WGS84 lon/lat: west, south, east, north
+  crs: auto_utm                                 # -> EPSG:32610
+  resolution_m: 30
+  target_horizons_h: [12, 24]
+
+temporal_policy:
+  allow_static_invariant: true
+  exempt_layers: []          # listing a layer here deliberately admits leakage; it is flagged
+
+layers:
+  - name: elevation
+    provider: local_raster
+    required: true
+    params:
+      path: ../tests/fixtures/synthetic/dem_wgs84.tif
+      dataset: synthetic_dem
+      value_kind: continuous
+      bands: [{name: elevation, units: m}]
+      temporal: {kind: static_invariant, note: synthetic terrain}
+
+  - name: fuels
+    provider: local_raster
+    params:
+      path: ../tests/fixtures/synthetic/fuels_fbfm40_epsg5070.tif
+      dataset: synthetic_fbfm40
+      value_kind: categorical       # nearest-neighbour; bilinear is rejected for categorical
+      bands: [{name: fbfm40, units: class}]
+      temporal:
+        kind: static_versioned
+        available_at: "2020-12-31T00:00:00Z"   # a fuels release must predate as_of
+      categories: {91: NB1, 102: GR2, 121: GS1, 142: SH2, 165: TU5, 183: TL3}
+
+  - name: optical_red
+    provider: local_raster
+    params:
+      path: ../tests/fixtures/synthetic/s2_red_utm10.tif
+      dataset: synthetic_s2_red
+      value_kind: continuous
+      bands: [{name: red, units: reflectance}]
+      scale: 0.0001
+      offset: -0.1
+      temporal:
+        kind: observation
+        valid_start: "2021-08-25T19:03:49Z"
+        valid_end: "2021-08-25T19:03:49Z"
+        available_at: "2021-08-26T19:03:49Z"
+
+  - name: active_fire
+    provider: firms
+    required: true
+    params:
+      mode: local_csv
+      csv_path: ../tests/fixtures/synthetic/firms_viirs_sample.csv
+      source: VIIRS_SNPP_NRT
+      lookback_hours: 24
+      assumed_latency_hours: 3
+      min_confidence: nominal
+      make_targets: true
+
+derived:
+  - kind: slope_aspect
+    source: elevation

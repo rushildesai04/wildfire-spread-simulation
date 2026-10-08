@@ -1,0 +1,50 @@
+"""Name -> constructor for models runnable from the CLI. Only real implementations.
+
+Model parameters come from ``--model-config`` YAML (see configs/physics_external_example.yaml).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from wildfire.modeling.baselines import PersistenceBaseline
+from wildfire.modeling.interfaces import WildfireModel
+from wildfire.modeling.physics import ExternalCommandPhysics, PhysicsInputMap
+
+
+def _external_physics(
+    name: str,
+    command: list[str],
+    version: str = "unversioned",
+    output: str = "arrival_time_h",
+    timeout_s: float = 3600.0,
+    inputs_map: dict[str, Any] | None = None,
+    workdir: str | None = None,
+    env: dict[str, str] | None = None,
+) -> ExternalCommandPhysics:
+    return ExternalCommandPhysics(
+        name=name,
+        version=version,
+        command=tuple(command),
+        output=output,  # type: ignore[arg-type]  # validated by Literal at runtime below
+        timeout_s=timeout_s,
+        inputs_map=PhysicsInputMap.model_validate(inputs_map or {}),
+        workdir=Path(workdir) if workdir else None,
+        env=tuple(sorted((env or {}).items())),
+    )
+
+
+MODELS: dict[str, Callable[..., WildfireModel]] = {
+    "persistence": PersistenceBaseline,
+    "external_physics": _external_physics,
+}
+
+
+def create_model(model_type: str, /, **params: Any) -> WildfireModel:
+    try:
+        factory = MODELS[model_type]
+    except KeyError:
+        raise ValueError(f"unknown model '{model_type}'; available: {sorted(MODELS)}") from None
+    return factory(**params)

@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets
+.env
+
+# Local research data: everything under data/ is ignored except the placeholder.
+# Committed test fixtures live in tests/fixtures/ instead.
+data/*
+!data/.gitkeep
+
+# Heavy geospatial / model artifacts anywhere outside tests/fixtures
+*.nc
+*.grib
+*.grib2
+*.zarr/
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.h5
+*.tif
+*.tiff
+!tests/fixtures/**/*.tif
+!tests/fixtures/**/*.nc
+
+# Notebooks checkpoints / OS / editors
+.ipynb_checkpoints/
+.DS_Store
+.idea/
+.vscode/
+
+# Agent working state
+.claude/work/

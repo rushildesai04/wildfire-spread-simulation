@@ -1,0 +1,90 @@
+"""``python -m wildfire.modeling predict`` — run a model on a stored scene."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+import yaml
+
+from wildfire.core.dataset import read_index
+from wildfire.core.io import load_scene, save_prediction
+from wildfire.core.paths import DataPaths
+from wildfire.logging_setup import configure_logging
+from wildfire.modeling.registry import MODELS, create_model
+from wildfire.modeling.tensors import TensorSpec, fit_normalization, stack_inputs
+
+log = logging.getLogger(__name__)
+
+
+def _fit_normalization(args: argparse.Namespace) -> int:
+    paths = DataPaths.from_env(args.data_dir)
+    split = json.loads(args.split.read_text())
+    train_ids, test_ids = set(split["train"]), set(split["test"])
+    entries = {e.scene_id: e for e in read_index(args.index)}
+    unknown = train_ids - set(entries)
+    if unknown:
+        raise SystemExit(f"split references scenes not in index: {sorted(unknown)[:5]}")
+    spec = TensorSpec.model_validate(yaml.safe_load(args.tensor_spec.read_text()))
+    tensors = (
+        stack_inputs(load_scene(paths.root / entries[sid].scene_dir).inputs(), spec)
+        for sid in sorted(train_ids)
+    )
+    stats = fit_normalization(tensors)
+    stats.assert_not_fitted_on(test_ids)
+    stats.save(args.out)
+    log.info("normalisation fitted on %d train scene(s) -> %s", len(stats.fitted_on), args.out)
+    print(args.out)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m wildfire.modeling")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("--data-dir")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("predict", help="predict one horizon for one scene")
+    p.add_argument("--scene", required=True, type=Path, help="scene directory")
+    p.add_argument("--model", required=True, choices=sorted(MODELS))
+    p.add_argument("--horizon-h", type=float, help="default: every horizon in the scene spec")
+    p.add_argument("--buffer-m", type=float, help="persistence baseline dilation (shortcut)")
+    p.add_argument("--model-config", type=Path, help="YAML mapping of model constructor params")
+    p.add_argument("--out-dir", type=Path, help="default: <data>/predictions/<scene_id>")
+    pn = sub.add_parser("fit-normalization", help="fit channel stats on TRAIN scenes of a split")
+    pn.add_argument("--index", required=True, type=Path, help="datasets/<name>/index.jsonl")
+    pn.add_argument("--split", required=True, type=Path, help="split JSON from `evaluation split`")
+    pn.add_argument("--tensor-spec", required=True, type=Path)
+    pn.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args(argv)
+    configure_logging(args.verbose)
+
+    if args.command == "fit-normalization":
+        return _fit_normalization(args)
+
+    scene = load_scene(args.scene)
+    params: dict[str, object] = {}
+    if args.model_config:
+        loaded = yaml.safe_load(args.model_config.read_text())
+        if not isinstance(loaded, dict):
+            parser.error("--model-config must contain a mapping")
+        params.update(loaded)
+    if args.buffer_m is not None:
+        params["buffer_m"] = args.buffer_m
+    model = create_model(args.model, **params)
+    horizons = [args.horizon_h] if args.horizon_h else list(scene.spec.target_horizons_h)
+    if not horizons:
+        parser.error("scene has no target horizons; pass --horizon-h")
+    out_dir = args.out_dir or DataPaths.from_env(args.data_dir).predictions / scene.spec.scene_id
+    inputs = scene.inputs()  # the model never sees targets
+    for h in horizons:
+        path = save_prediction(model.predict(inputs, h), out_dir)
+        log.info("prediction %s (%s, %gh) -> %s", model.name, model.family.value, h, path)
+        print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
