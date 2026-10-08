@@ -1,0 +1,132 @@
+dataset:
+  name: ca_2021
+template: experiment_template.yaml
+fires:
+- fire_id: 2021-CAPNF-001046
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -120.45848
+  - 39.74159
+  - -120.22452
+  - 39.92247
+  as_of:
+    start: '2021-07-05T00:00:00Z'
+    end: '2021-07-14T23:04:15Z'
+    step_hours: 48.0
+- fire_id: 2021-NVHTF-030419
+  region: GBCC
+  ecosystem: null
+  bbox:
+  - -120.02649
+  - 38.54096
+  - -119.79651
+  - 38.72184
+  as_of:
+    start: '2021-07-07T00:00:00Z'
+    end: '2021-07-16T18:57:00Z'
+    step_hours: 48.0
+- fire_id: 2021-CABTU-009205
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -121.49589
+  - 39.78556
+  - -121.26178
+  - 39.96644
+  as_of:
+    start: '2021-07-17T00:00:00Z'
+    end: '2021-07-26T00:15:02Z'
+    step_hours: 48.0
+- fire_id: 2021-CASHF-001175
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.15522
+  - 40.22804
+  - -122.91958
+  - 40.40892
+  as_of:
+    start: '2021-08-02T00:00:00Z'
+    end: '2021-08-11T01:44:00Z'
+    step_hours: 48.0
+- fire_id: 2021-CASHF-001187
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.45528
+  - 40.66184
+  - -123.21812
+  - 40.84272
+  as_of:
+    start: '2021-08-03T00:00:00Z'
+    end: '2021-08-12T01:10:00Z'
+    step_hours: 48.0
+- fire_id: 2021-CAKNF-006414
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.13534
+  - 41.05191
+  - -122.89676
+  - 41.23279
+  as_of:
+    start: '2021-08-03T00:00:00Z'
+    end: '2021-08-12T21:20:01Z'
+    step_hours: 48.0
+- fire_id: 2021-CASRF-000651
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.52436
+  - 41.47307
+  - -123.28424
+  - 41.65395
+  as_of:
+    start: '2021-08-04T00:00:00Z'
+    end: '2021-08-13T02:11:00Z'
+    step_hours: 48.0
+- fire_id: 2021-CAKNF-006454
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -122.04866
+  - 41.40984
+  - -121.80877
+  - 41.59072
+  as_of:
+    start: '2021-08-04T00:00:00Z'
+    end: '2021-08-13T17:38:45Z'
+    step_hours: 48.0
+- fire_id: 2021-CAENF-024030
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -120.60427
+  - 38.53673
+  - -120.3743
+  - 38.71761
+  as_of:
+    start: '2021-08-18T00:00:00Z'
+    end: '2021-08-27T01:54:24Z'
+    step_hours: 48.0
+- fire_id: 2021-CATIA-003058
+  region: OSCC
+  ecosystem: null
+  bbox:
+  - -118.7419
+  - 35.95669
+  - -118.5197
+  - 36.13757
+  as_of:
+    start: '2021-09-13T00:00:00Z'
+    end: '2021-09-22T00:47:00Z'
+    step_hours: 48.0
+_catalog:
+  source: https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Interagency_Perimeters/FeatureServer/0/query
+  retrieved_at: '2026-10-08T18:08:14.796079+00:00'
+  selection:
+    state: US-CA
+    year: 2021
+    min_final_acres: 40000.0
+  box: 20.0 km square centred on point of origin (not on final perimeter)

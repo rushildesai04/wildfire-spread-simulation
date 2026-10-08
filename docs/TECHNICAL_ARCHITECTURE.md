@@ -5,7 +5,9 @@ This is the reference for how the repository is built: package structure, the sc
 Companion documents: [README](../README.md) (setup and commands), [data_sources.md](data_sources.md) (per-provider access details and verification notes), [agent_log.md](agent_log.md) (Agent Track log).
 
 State as of 2026-10-08:
-- 11 data providers, all verified live (FIRMS and LANDFIRE with keys from `.env`).
+- 14 data providers, all verified live (FIRMS and LANDFIRE with keys from `.env`).
+- Satellite foundation-model features (frozen Prithvi-EO-1.0-100M) and a learned+physics hybrid.
+- A 25-fire, 125-scene California experiment with results in [RESULTS.md](RESULTS.md).
 - Three physics simulators integrated and verified on real data: pyretechnics, ELMFIRE, FARSITE.
 - Reference learned baselines implemented (U-Net, pixel logistic) with leakage-safe training.
 - Dataset, split, tensor and evaluation tooling implemented.
@@ -287,6 +289,9 @@ $WILDFIRE_DATA_DIR (default ./data)
 | `goes_fdc` | 5-min geostationary fire detections, FRP | NOAA `noaa-goes16/17/18` ABI-L2-FDCC | none | 2 km nadir | observation, reported creation time |
 | `firms` | VIIRS 375 m / MODIS 1 km active fire; **targets** | FIRMS Area API or local CSV | `FIRMS_MAP_KEY` | 375 m / 1 km | input `t + 3 h ≤ as_of`; target `as_of < t ≤ as_of + h` |
 | `nifc_fire_history` | years since burn, burn count | NIFC perimeter history FeatureServer | none | vector → grid | prior fire years + 90 d |
+| `wildland_almanac` | annual CA fuels/canopy, vegetation, hydrology | Source Cooperative STAC, COG windows | none | 30 m | latest complete water year before as_of |
+| `smops_soil_moisture` | satellite surface soil moisture | NOAA CoastWatch ERDDAP (SMOPS CDR) | none | 0.25° | UTC day + 24 h |
+| `lfmc_globe` | live fuel moisture | Globe-LFMC 2.0 field samples → IDW | none | sites → grid | sample day + 7 d (archive proxy) |
 | `local_raster` | any GeoTIFF | local file, declared metadata | — | file | declared; inadmissible → missing |
 
 Selection behaviour worth knowing:
@@ -376,7 +381,16 @@ python -m wildfire.data build-dataset  → scenes for every fire × reference ti
 - **Orientation (finding F-8).** pyretechnics treats increasing row index as north. Its wrapper flips north-up inputs and outputs. ELMFIRE and FARSITE are georeferenced north-up and need no flip.
 - **Direction tests.** Every simulator has direction tests: wind from S → north, from N → south, from W → east, and upslope → north. Each was mutation-checked to fail if the orientation is broken.
 
-### 6.4 Learned baselines (`learned/`, optional `[learn]` extra)
+### 6.4 Learned models (`learned/`, optional `[learn]` extra)
+
+**Foundation-model features (`prithvi.py`, `features.py`)**
+- **Encoder.** The Prithvi-EO-1.0-100M encoder (IBM/NASA, Apache-2.0, pinned HF revision `f3a9ea7`) is vendored, encoder only. The vendored copy is verified **bitwise identical** to the reference implementation on the published weights (max abs difference 0.0).
+- **Tokens.** It runs frozen on each scene's 6 optical bands (HLS-equivalent B02–B07, ×10000, published normalisation) in 224-px tiles. That yields a 768-d token per 16×16 px, plus token validity (≥ 50 % valid in-image pixels).
+- **PCA features.** `prithvi_pca` projects tokens onto K principal components fitted on **fit scenes only**, whitens them, upsamples bilinearly and adds a validity channel.
+- **Hybrid.** `prediction` appends a stored model prediction (e.g. pyretechnics) as an input channel. That is the inference-time hybrid of learned and physics models.
+- **Circular inputs.** `TensorSpec` channels support `transform: sin_deg | cos_deg` for circular quantities (aspect, wind direction).
+
+**Baselines and training**
 
 - **Architectures.** `pixel_logistic` (a 1×1 convolution: per-pixel logistic regression on the tensor channels, no spatial context) and a compact `unet`. These are reference baselines, not the research model.
 - **`train()`:**
@@ -424,7 +438,11 @@ python -m wildfire.data build-dataset  → scenes for every fire × reference ti
 | `python -m wildfire.data build-dataset --config F [--overwrite] [--strict]` | scenes for fires × times, plus the index |
 | `python -m wildfire.evaluation split --index I --strategy S (--test-groups … \| --test-fraction f) [--buffer-km k --buffer-days d] --out F` | leakage-safe split |
 | `python -m wildfire.modeling fit-normalization --index I --split F --tensor-spec T --out N` | train-only channel statistics |
-| `python -m wildfire.modeling train --index I --split F --tensor-spec T --config C --out RUN` | train a learned baseline |
+| `python -m wildfire.modeling train --index I --split F --tensor-spec T --config C --out RUN` | train a learned model (optionally with `extra_features`) |
+| `python -m wildfire.modeling features --index I` | frozen Prithvi tokens for every scene |
+| `python -m wildfire.modeling predict-index --index I --model M [--model-config Y] --horizon-h h [--scenes …]` | batch predictions (resumable; failures logged) |
+| `python -m wildfire.evaluation evaluate-split --index I --split F --models M… --horizon-h h --experiment-id E [--require-current-fire]` | score models on a split's test scenes over one shared domain |
+| `python scripts/run_experiment.py --steps all` | the full multi-fire experiment → `docs/RESULTS.md` |
 | `python -m wildfire.modeling predict --scene D --model {persistence,external_physics,learned} [--model-config Y] [--horizon-h h]` | predictions |
 | `python -m wildfire.evaluation evaluate --scene D --predictions P… --experiment-id E` | score and append records |
 | `python -m wildfire.evaluation summarize --experiment-id E [--by fields…]` | aggregate |
@@ -503,9 +521,9 @@ An independent adversarial review graded the data path *Sound*, with no critical
 3. **Landsat latency.** 7 days is kept as the default.
 
 **Open**
-- **Research architecture.** The research model (foundation-model encoders, fusion, heads) is still open. `learned/` provides baselines and the training harness only.
+- **Research architecture.** A first research model (frozen Prithvi features, fused by a U-Net with engineered modalities, plus a physics hybrid) is implemented and evaluated in [RESULTS.md](RESULTS.md). Fine-tuning Prithvi and multi-temporal inputs are the next steps.
 - **Simulator calibration.** Moisture scenarios are dry-season defaults, and the three simulators use different dead-moisture derivations by design (each follows its own documented inputs).
 
 **Not implemented**
-- SMAP soil moisture: needs an Earthdata login. HRRR `SOILW`/`MSTAV` is used instead.
-- Gridded live fuel moisture: no keyless product with verifiable access. Candidates are on Google Earth Engine, which needs authentication.
+- Direct SMAP L4: needs an Earthdata login. Covered by SMOPS (which blends SMAP) and HRRR `SOILW`.
+- Gridded LFMC maps: Google Earth Engine only. Field-sample LFMC is used via `lfmc_globe`.

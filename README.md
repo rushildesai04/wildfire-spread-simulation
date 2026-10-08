@@ -9,10 +9,11 @@ regions, and ecosystems.
 This repository contains:
 - the data foundation: scene construction, 11 providers, alignment, caching, provenance, leakage checks;
 - three integrated physics simulators (pyretechnics, ELMFIRE, FARSITE);
-- reference learned baselines (U-Net, pixel logistic) with leakage-safe training;
+- learned models: U-Net and pixel-logistic baselines, frozen Prithvi-EO foundation-model features, and a learned+physics hybrid;
+- a 25-fire, 125-scene California experiment with held-out-fire and held-out-year results in [docs/RESULTS.md](docs/RESULTS.md);
 - evaluation tooling and tests.
 
-**No research results exist yet.** Only single-scene smoke runs have been done.
+Results are preliminary: the dataset is small, and the CIs in RESULTS.md say how far to trust each comparison.
 
 ## 1. Research objective
 
@@ -170,8 +171,9 @@ ruff check src tests && ruff format --check src tests && mypy
 | optical | `sentinel2_earthsearch`, `landsat_c2l2_planetary` |
 | thermal | `landsat_c2l2_planetary` (`_lst`, K), `goes_fdc` (5-min fire detections/FRP) |
 | terrain | `copernicus_dem_earthsearch` (global), `usgs_3dep_planetary` (US, 10 m); derived `slope`, `aspect` |
-| fuels / canopy / vegetation | `landfire_lfps` |
-| weather | `hrrr_aws` (forecast issued ≤ as_of), `gridmet` (daily, incl. dead fuel moisture fm100/fm1000) |
+| fuels / canopy / vegetation | `landfire_lfps`, `wildland_almanac` (annual, California) |
+| weather | `hrrr_aws` (forecast issued ≤ as_of, incl. soil moisture), `gridmet` (daily, incl. dead fuel moisture fm100/fm1000) |
+| moisture | `smops_soil_moisture` (satellite), `lfmc_globe` (live fuel moisture field samples) |
 | fire observations + labels | `firms` (VIIRS; inputs and targets), `goes_fdc` |
 | disturbance history | `nifc_fire_history` (years since burn, burn count) |
 | anything else | `local_raster` (declared metadata) |

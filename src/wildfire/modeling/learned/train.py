@@ -32,6 +32,12 @@ from wildfire import __version__
 from wildfire.core.dataset import DatasetEntry, read_index
 from wildfire.core.io import load_scene
 from wildfire.core.reproducibility import set_global_seed
+from wildfire.modeling.learned.features import (
+    FeatureSpec,
+    PrithviPCA,
+    extra_channels,
+    tokens_path,
+)
 from wildfire.modeling.learned.networks import build_network, pad_to_multiple, required_multiple
 from wildfire.modeling.tensors import (
     NormalizationStats,
@@ -61,6 +67,8 @@ class TrainConfig(BaseModel):
     max_pos_weight: float = Field(default=50.0, ge=1)
     seed: int = 0
     device: Literal["cpu", "mps", "cuda", "auto"] = "cpu"
+    extra_features: tuple[FeatureSpec, ...] = ()
+    """Extra channels (Prithvi PCA, stored physics predictions); see learned/features.py."""
     """cpu is the default for bitwise-reproducible runs; mps/cuda are faster but not."""
 
 
@@ -107,14 +115,19 @@ def _load(
     norm: NormalizationStats | None,
     horizon_h: float,
     target_layer: str | None,
+    extras: tuple[FeatureSpec, ...] = (),
+    pca: PrithviPCA | None = None,
 ) -> list[_Sample]:
     out = []
     for e in entries:
         scene = load_scene(root / e.scene_dir)
         t = scene.target_for_horizon(horizon_h, target_layer)
-        x = stack_inputs(scene.inputs(), spec, norm)
+        x = stack_inputs(scene.inputs(), spec, norm).x
+        if extras:
+            ex, _ = extra_channels(list(extras), e.scene_id, root, horizon_h, pca)
+            x = np.concatenate([x, ex])
         out.append(
-            _Sample(e.scene_id, e.fire_id, x.x, t.data[0].astype(np.float32), t.valid[0].copy())
+            _Sample(e.scene_id, e.fire_id, x, t.data[0].astype(np.float32), t.valid[0].copy())
         )
     return out
 
@@ -217,8 +230,23 @@ def train(
     norm = fit_normalization(raw_fit)
     norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
     del raw_fit
-    fit = _load(fit_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer)
-    val = _load(val_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer)
+    pca: PrithviPCA | None = None
+    pca_spec = next((f for f in cfg.extra_features if f.kind == "prithvi_pca"), None)
+    if pca_spec is not None:
+        # PCA basis from FIT scenes only (never validation or test).
+        pca = PrithviPCA.fit(
+            {e.scene_id: tokens_path(data_root, e.scene_id) for e in fit_entries},
+            pca_spec.n_components,
+            seed=cfg.seed,
+        )
+    extras = cfg.extra_features
+    fit = _load(fit_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer, extras, pca)
+    val = _load(val_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer, extras, pca)
+    extra_names = (
+        extra_channels(list(extras), fit_entries[0].scene_id, data_root, cfg.horizon_h, pca)[1]
+        if extras
+        else []
+    )
 
     pos = sum(float(s.y[s.m].sum()) for s in fit)
     neg = sum(float((~s.y.astype(bool) & s.m).sum()) for s in fit)
@@ -261,12 +289,16 @@ def train(
         torch.save(net.state_dict(), out_dir / "model.pt")
 
     norm.save(out_dir / "norm.json")
+    if pca is not None:
+        pca.save(out_dir / "pca.npz")
     run = {
         "wildfire_cv_version": __version__,
         "torch_version": torch.__version__,
         "config": cfg.model_dump(mode="json"),
         "tensor_spec": spec.model_dump(mode="json"),
         "channels": list(norm.names),
+        "extra_channels": extra_names,
+        "feature_root": str(data_root),
         "in_channels": in_ch,
         "pos_weight": pos_weight,
         "fit_scenes": [e.scene_id for e in fit_entries],

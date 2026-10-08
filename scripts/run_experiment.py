@@ -1,0 +1,269 @@
+"""Multi-fire experiment driver (resumable). Produces docs/RESULTS.md.
+
+    python scripts/run_experiment.py --steps all          # or e.g. --steps train evaluate report
+
+Steps
+  merge     data/logs/part*.yaml datasets -> data/datasets/ca_all/index.jsonl
+  split     held-out FIRE (30 % of fires, seed 0) and held-out YEAR (train 2020 -> test 2021);
+            both with a 20 km / 365 d buffer removing training scenes near any test scene
+  predict   persistence, persistence_buf480m, pyretechnics on ALL scenes (pyretechnics also
+            feeds the hybrid); elmfire and farsite on the TEST scenes of both splits
+  features  frozen Prithvi-EO tokens for every scene
+  train     per split: pixel_logistic, unet, unet_optical, unet_prithvi, hybrid
+  evaluate  every model on the TEST scenes of each split (shared evaluation domain)
+  report    fire-bootstrap CIs, paired differences, regime breakdowns -> docs/RESULTS.md
+
+Every step skips work already done, so the script can be re-run after an interruption.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+DATA = REPO / "data"
+CFG = REPO / "configs"
+INDEX = DATA / "datasets" / "ca_all" / "index.jsonl"
+SPLITS = {"fire": DATA / "splits" / "fire.json", "year": DATA / "splits" / "year.json"}
+HORIZON = 24
+LEARNED = {
+    # name: (train config, tensor spec)
+    "pixel_logistic": ("train_pixel_logistic", "tensor_engineered"),
+    "unet": ("train_unet", "tensor_engineered"),
+    "unet_optical": ("train_unet", "tensor_optical"),
+    "unet_prithvi": ("train_unet_prithvi", "tensor_engineered"),
+    "hybrid": ("train_hybrid", "tensor_engineered"),
+}
+BASELINES = ["persistence", "persistence_buf480m"]
+PHYSICS = ["pyretechnics", "elmfire", "farsite"]
+log = logging.getLogger("experiment")
+
+
+def _data_cli(argv: list[str]) -> None:
+    from wildfire.data.cli import main
+
+    if main(["--data-dir", str(DATA), *argv]) != 0:
+        raise SystemExit(f"data command failed: {argv}")
+
+
+def _model_cli(argv: list[str]) -> None:
+    from wildfire.modeling.cli import main
+
+    if main(["--data-dir", str(DATA), *argv]) != 0:
+        raise SystemExit(f"modeling command failed: {argv}")
+
+
+def _eval_cli(argv: list[str]) -> None:
+    from wildfire.evaluation.cli import main
+
+    if main(["--data-dir", str(DATA), *argv]) != 0:
+        raise SystemExit(f"evaluation command failed: {argv}")
+
+
+def step_merge() -> None:
+    from wildfire.core.dataset import append_entries, read_index
+
+    parts = sorted((DATA / "datasets").glob("ca_part*/index.jsonl"))
+    entries = [e for p in parts for e in read_index(p, only_ok=False)]
+    latest = {e.scene_id: e for e in entries}
+    INDEX.parent.mkdir(parents=True, exist_ok=True)
+    INDEX.unlink(missing_ok=True)
+    append_entries(INDEX, sorted(latest.values(), key=lambda e: (e.fire_id, e.as_of)))
+    ok = [e for e in latest.values() if e.status == "ok"]
+    log.info(
+        "merged %d part(s): %d scenes ok, %d failed, %d fires",
+        len(parts),
+        len(ok),
+        len(latest) - len(ok),
+        len({e.fire_id for e in ok}),
+    )
+
+
+def step_split() -> None:
+    SPLITS["fire"].parent.mkdir(parents=True, exist_ok=True)
+    common = ["--index", str(INDEX), "--buffer-km", "20", "--buffer-days", "365"]
+    _eval_cli(
+        [
+            "split",
+            *common,
+            "--strategy",
+            "held_out_fire",
+            "--test-fraction",
+            "0.3",
+            "--seed",
+            "0",
+            "--out",
+            str(SPLITS["fire"]),
+        ]
+    )
+    _eval_cli(
+        [
+            "split",
+            *common,
+            "--strategy",
+            "held_out_year",
+            "--test-groups",
+            "2021",
+            "--out",
+            str(SPLITS["year"]),
+        ]
+    )
+
+
+def _test_scenes() -> list[str]:
+    ids: set[str] = set()
+    for p in SPLITS.values():
+        ids |= set(json.loads(p.read_text())["test"])
+    return sorted(ids)
+
+
+def step_predict() -> None:
+    idx = ["--index", str(INDEX), "--horizon-h", str(HORIZON)]
+    _model_cli(["predict-index", *idx, "--model", "persistence"])
+    buf = DATA / "logs" / "persistence_buf.yaml"
+    buf.write_text("buffer_m: 480.0\n")
+    _model_cli(["predict-index", *idx, "--model", "persistence", "--model-config", str(buf)])
+    _model_cli(
+        [
+            "predict-index",
+            *idx,
+            "--model",
+            "external_physics",
+            "--model-config",
+            str(CFG / "physics_pyretechnics.yaml"),
+        ]
+    )
+    for sim in ("elmfire", "farsite"):
+        _model_cli(
+            [
+                "predict-index",
+                *idx,
+                "--model",
+                "external_physics",
+                "--model-config",
+                str(CFG / f"physics_{sim}.yaml"),
+                "--scenes",
+                *_test_scenes(),
+            ]
+        )
+
+
+def step_features() -> None:
+    _model_cli(["features", "--index", str(INDEX)])
+
+
+def _run_dir(split: str, name: str) -> Path:
+    return DATA / "runs" / split / name
+
+
+def step_train() -> None:
+    for split, split_path in SPLITS.items():
+        for name, (cfg, spec) in LEARNED.items():
+            run = _run_dir(split, name)
+            if (run / "run.json").exists():
+                log.info("train %s/%s: already done", split, name)
+                continue
+            log.info("train %s/%s", split, name)
+            _model_cli(
+                [
+                    "train",
+                    "--index",
+                    str(INDEX),
+                    "--split",
+                    str(split_path),
+                    "--tensor-spec",
+                    str(CFG / "experiment" / f"{spec}.yaml"),
+                    "--config",
+                    str(CFG / "experiment" / f"{cfg}.yaml"),
+                    "--out",
+                    str(run),
+                ]
+            )
+
+
+def _model_names(split: str) -> list[str]:
+    return BASELINES + PHYSICS + [f"{n}-{split}" for n in LEARNED]
+
+
+def step_evaluate() -> None:
+    import yaml
+
+    for split, split_path in SPLITS.items():
+        test = json.loads(split_path.read_text())["test"]
+        for name in LEARNED:
+            cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
+            cfg.write_text(
+                yaml.safe_dump({"run_dir": str(_run_dir(split, name)), "name": f"{name}-{split}"})
+            )
+            _model_cli(
+                [
+                    "predict-index",
+                    "--index",
+                    str(INDEX),
+                    "--horizon-h",
+                    str(HORIZON),
+                    "--model",
+                    "learned",
+                    "--model-config",
+                    str(cfg),
+                    "--scenes",
+                    *test,
+                ]
+            )
+        exp = DATA / "evaluations" / f"exp_{split}"
+        (exp / "records.jsonl").unlink(missing_ok=True)
+        _eval_cli(
+            [
+                "evaluate-split",
+                "--index",
+                str(INDEX),
+                "--split",
+                str(split_path),
+                "--models",
+                *_model_names(split),
+                "--horizon-h",
+                str(HORIZON),
+                "--experiment-id",
+                f"exp_{split}",
+                "--require-current-fire",
+            ]
+        )
+
+
+def step_report() -> None:
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import write_results
+
+    write_results(DATA, INDEX, SPLITS, LEARNED, REPO / "docs" / "RESULTS.md")
+
+
+STEPS = {
+    "merge": step_merge,
+    "split": step_split,
+    "predict": step_predict,
+    "features": step_features,
+    "train": step_train,
+    "evaluate": step_evaluate,
+    "report": step_report,
+}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--steps", nargs="+", default=["all"], choices=["all", *STEPS])
+    args = ap.parse_args()
+    from wildfire.logging_setup import configure_logging
+
+    configure_logging(False)
+    for name in STEPS if "all" in args.steps else args.steps:
+        log.info("=== step %s ===", name)
+        STEPS[name]()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

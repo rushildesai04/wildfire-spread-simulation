@@ -16,9 +16,12 @@ from wildfire.data.providers.gridmet import Gridmet
 from wildfire.data.providers.hrrr import HrrrAws
 from wildfire.data.providers.landfire import Landfire
 from wildfire.data.providers.landsat import LandsatC2L2Planetary
+from wildfire.data.providers.lfmc import Lfmc
 from wildfire.data.providers.local_raster import LocalRaster
 from wildfire.data.providers.planetary import Usgs3depPlanetary
 from wildfire.data.providers.sentinel2 import Sentinel2EarthSearch
+from wildfire.data.providers.smops import Smops
+from wildfire.data.providers.wildland_almanac import WildlandAlmanac
 
 PROVIDERS: dict[str, type[Provider[Any, Any]]] = {
     cls.name: cls
@@ -34,6 +37,9 @@ PROVIDERS: dict[str, type[Provider[Any, Any]]] = {
         Usgs3depPlanetary,
         LandsatC2L2Planetary,
         Landfire,
+        WildlandAlmanac,
+        Smops,
+        Lfmc,
     )
 }
 

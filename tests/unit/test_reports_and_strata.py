@@ -93,3 +93,24 @@ def test_scene_strata(spec: SceneSpec) -> None:
     assert st["fuel_majority_class"] == 102
     assert st["wind_speed_mean_ms"] == 6.0 and st["wind_speed_max_ms"] == 8.0
     assert st["elevation_range_m"] is None  # absent layer -> None, not 0
+
+
+def test_bootstrap_resamples_fires_and_pairs_models() -> None:
+    from wildfire.evaluation.reports import bootstrap_by_fire
+
+    def r(model: str, fire: str, scene: str, iou: float) -> EvaluationRecord:
+        base = _rec(model, iou, 1.0, [(1, 0.5, 0.5)])
+        return base.model_copy(update={"fire_id": fire, "scene_id": scene})
+
+    recs = []
+    for i, fire in enumerate(["a", "b", "c", "d"]):
+        recs += [r("base", fire, f"{fire}0", 0.2), r("base", fire, f"{fire}1", 0.2)]
+        recs += [
+            r("better", fire, f"{fire}0", 0.3 + 0.01 * i),
+            r("better", fire, f"{fire}1", 0.3 + 0.01 * i),
+        ]
+    rows = {x["model_name"]: x for x in bootstrap_by_fire(recs, "iou", n_boot=500, baseline="base")}
+    assert rows["base"]["n_fires"] == 4 and rows["base"]["mean"] == pytest.approx(0.2)
+    b = rows["better"]
+    assert b["diff"] == pytest.approx(0.115) and b["diff_ci_low"] > 0 and b["p_diff_gt_0"] == 1.0
+    assert b["ci_low"] <= b["mean"] <= b["ci_high"]

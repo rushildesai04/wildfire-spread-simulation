@@ -71,6 +71,64 @@ def _fit_normalization(args: argparse.Namespace) -> int:
     return 0
 
 
+def _model_params(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict[str, object]:
+    if not args.model_config:
+        return {}
+    loaded = yaml.safe_load(args.model_config.read_text())
+    if not isinstance(loaded, dict):
+        parser.error("--model-config must contain a mapping")
+    return resolve_config_paths(loaded, args.model_config.resolve().parent)
+
+
+def _predict_index(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Run a model over many scenes; resumable; a failing scene is logged and skipped."""
+    paths = DataPaths.from_env(args.data_dir)
+    model = create_model(args.model, **_model_params(args, parser))
+    entries = read_index(args.index)
+    if args.scenes:
+        wanted = set(args.scenes)
+        entries = [e for e in entries if e.scene_id in wanted]
+    done = failed = 0
+    for i, e in enumerate(entries, start=1):
+        out_dir = paths.predictions / e.scene_id
+        if not args.overwrite and (out_dir / f"{model.name}__{args.horizon_h:g}h.json").exists():
+            continue
+        try:
+            scene = load_scene(paths.root / e.scene_dir)
+            save_prediction(model.predict(scene.inputs(), args.horizon_h), out_dir)
+            done += 1
+        except Exception as exc:  # noqa: BLE001 - logged per scene; batch continues
+            failed += 1
+            log.error(
+                "[%d/%d] %s %s FAILED: %s: %s",
+                i,
+                len(entries),
+                model.name,
+                e.scene_id,
+                type(exc).__name__,
+                str(exc)[:300],
+            )
+        else:
+            log.info("[%d/%d] %s %s ok", i, len(entries), model.name, e.scene_id)
+    print(f"{model.name}: {done} predicted, {failed} failed, {len(entries)} scenes")
+    return 1 if failed and not done else 0
+
+
+def _features(args: argparse.Namespace) -> int:
+    from wildfire.modeling.learned.features import compute_tokens
+    from wildfire.modeling.learned.prithvi import default_weights_path, load_encoder
+
+    paths = DataPaths.from_env(args.data_dir)
+    weights = args.weights or default_weights_path(paths.root / "models" / "hf")
+    encoder = load_encoder(weights)
+    entries = read_index(args.index)
+    for i, e in enumerate(entries, start=1):
+        compute_tokens(load_scene(paths.root / e.scene_dir).inputs(), paths.root, encoder)
+        log.info("[%d/%d] prithvi tokens %s", i, len(entries), e.scene_id)
+    print(f"prithvi tokens for {len(entries)} scene(s)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m wildfire.modeling")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -94,8 +152,25 @@ def main(argv: list[str] | None = None) -> int:
     pt.add_argument("--tensor-spec", required=True, type=Path)
     pt.add_argument("--config", required=True, type=Path, help="TrainConfig YAML")
     pt.add_argument("--out", required=True, type=Path, help="run directory")
+    pi = sub.add_parser("predict-index", help="run one model on every scene of a dataset index")
+    pi.add_argument("--index", required=True, type=Path)
+    pi.add_argument("--model", required=True, choices=sorted(MODELS))
+    pi.add_argument("--model-config", type=Path)
+    pi.add_argument("--horizon-h", type=float, required=True)
+    pi.add_argument("--scenes", nargs="*", help="restrict to these scene ids (default: all)")
+    pi.add_argument("--overwrite", action="store_true")
+    pf = sub.add_parser(
+        "features", help="precompute frozen Prithvi tokens for an index (needs [learn])"
+    )
+    pf.add_argument("--index", required=True, type=Path)
+    pf.add_argument("--weights", type=Path, help="default: download pinned HF revision")
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
+
+    if args.command == "predict-index":
+        return _predict_index(args, parser)
+    if args.command == "features":
+        return _features(args)
 
     if args.command == "train":
         from wildfire.modeling.learned.train import TrainConfig, train
@@ -115,12 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         return _fit_normalization(args)
 
     scene = load_scene(args.scene)
-    params: dict[str, object] = {}
-    if args.model_config:
-        loaded = yaml.safe_load(args.model_config.read_text())
-        if not isinstance(loaded, dict):
-            parser.error("--model-config must contain a mapping")
-        params.update(resolve_config_paths(loaded, args.model_config.resolve().parent))
+    params = _model_params(args, parser)
     if args.buffer_m is not None:
         params["buffer_m"] = args.buffer_m
     model = create_model(args.model, **params)

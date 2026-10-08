@@ -1,0 +1,192 @@
+dataset:
+  name: ca_2020
+template: experiment_template.yaml
+fires:
+- fire_id: 2020-CABNP-000479
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -121.59731
+  - 41.60848
+  - -121.35669
+  - 41.78936
+  as_of:
+    start: '2020-07-25T00:00:00Z'
+    end: '2020-08-03T17:51:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CASRF-000643
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.57718
+  - 41.10405
+  - -123.33842
+  - 41.28493
+  as_of:
+    start: '2020-07-30T00:00:00Z'
+    end: '2020-08-08T15:23:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CATNF-001600
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -120.28802
+  - 39.59099
+  - -120.05458
+  - 39.77187
+  as_of:
+    start: '2020-08-17T00:00:00Z'
+    end: '2020-08-26T23:20:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CABEU-004024
+  region: OSCC
+  ecosystem: null
+  bbox:
+  - -121.75217
+  - 36.47256
+  - -121.52849
+  - 36.65344
+  as_of:
+    start: '2020-08-19T00:00:00Z'
+    end: '2020-08-28T09:38:42Z'
+    step_hours: 48.0
+- fire_id: 2020-CAMNF-000730
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -122.79027
+  - 39.67492
+  - -122.55653
+  - 39.8558
+  as_of:
+    start: '2020-08-19T00:00:00Z'
+    end: '2020-08-28T15:48:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CAMNF-000757
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.19058
+  - 40.03507
+  - -122.95562
+  - 40.21595
+  as_of:
+    start: '2020-08-21T00:00:00Z'
+    end: '2020-08-30T01:01:50Z'
+    step_hours: 48.0
+- fire_id: 2020-CANOD-004727
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -120.40041
+  - 40.93821
+  - -120.16225
+  - 41.11909
+  as_of:
+    start: '2020-08-21T00:00:00Z'
+    end: '2020-08-30T18:40:47Z'
+    step_hours: 48.0
+- fire_id: 2020-CASHF-001358
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.17691
+  - 40.05191
+  - -122.94189
+  - 40.23279
+  as_of:
+    start: '2020-08-21T00:00:00Z'
+    end: '2020-08-30T19:04:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CALPF-002428
+  region: OSCC
+  ecosystem: null
+  bbox:
+  - -121.71091
+  - 36.02894
+  - -121.48849
+  - 36.20982
+  as_of:
+    start: '2020-08-22T00:00:00Z'
+    end: '2020-08-31T03:04:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CASQF-002541
+  region: OSCC
+  ecosystem: null
+  bbox:
+  - -118.56998
+  - 36.07928
+  - -118.34742
+  - 36.26016
+  as_of:
+    start: '2020-08-22T00:00:00Z'
+    end: '2020-08-31T14:20:50Z'
+    step_hours: 48.0
+- fire_id: 2020-CASNF-001391
+  region: OSCC
+  ecosystem: null
+  bbox:
+  - -119.37657
+  - 37.1053
+  - -119.15103
+  - 37.28618
+  as_of:
+    start: '2020-09-08T00:00:00Z'
+    end: '2020-09-17T01:33:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CAANF-003687
+  region: OSCC
+  ecosystem: null
+  bbox:
+  - -118.2499
+  - 34.17735
+  - -118.0325
+  - 34.35823
+  as_of:
+    start: '2020-09-09T00:00:00Z'
+    end: '2020-09-18T19:21:00Z'
+    step_hours: 48.0
+- fire_id: 2020-CAKNF-007035
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -123.47419
+  - 41.76759
+  - -123.23297
+  - 41.94847
+  as_of:
+    start: '2020-09-11T00:00:00Z'
+    end: '2020-09-20T13:43:51Z'
+    step_hours: 48.0
+- fire_id: 2020-CALNU-015947
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -122.64583
+  - 38.46387
+  - -122.41609
+  - 38.64475
+  as_of:
+    start: '2020-09-30T00:00:00Z'
+    end: '2020-10-09T10:48:17Z'
+    step_hours: 48.0
+- fire_id: 2020-CASHU-009978
+  region: ONCC
+  ecosystem: null
+  bbox:
+  - -122.68652
+  - 40.45076
+  - -122.4501
+  - 40.63164
+  as_of:
+    start: '2020-09-30T00:00:00Z'
+    end: '2020-10-09T21:49:57Z'
+    step_hours: 48.0
+_catalog:
+  source: https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Interagency_Perimeters/FeatureServer/0/query
+  retrieved_at: '2026-10-08T18:08:14.313008+00:00'
+  selection:
+    state: US-CA
+    year: 2020
+    min_final_acres: 40000.0
+  box: 20.0 km square centred on point of origin (not on final perimeter)

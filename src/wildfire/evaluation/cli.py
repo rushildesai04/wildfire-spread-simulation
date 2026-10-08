@@ -58,6 +58,20 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--buffer-days", type=float, help="...and within this many days (optional)")
     pl.add_argument("--out", required=True, type=Path)
 
+    pv = sub.add_parser("evaluate-split", help="score models on the TEST scenes of a split")
+    pv.add_argument("--index", required=True, type=Path)
+    pv.add_argument("--split", required=True, type=Path)
+    pv.add_argument("--models", required=True, nargs="+", help="prediction model_names")
+    pv.add_argument("--horizon-h", type=float, required=True)
+    pv.add_argument("--experiment-id", required=True, type=_experiment_id)
+    pv.add_argument("--current-fire-layer", default="active_fire")
+    pv.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    pv.add_argument(
+        "--require-current-fire",
+        action="store_true",
+        help="score only scenes burning at as_of (the spread task); applied to all models",
+    )
+
     ps = sub.add_parser("summarize", help="aggregate an experiment's records")
     ps.add_argument("--experiment-id", required=True, type=_experiment_id)
     ps.add_argument("--by", nargs="+", default=["model_name", "horizon_h"])
@@ -83,6 +97,44 @@ def main(argv: list[str] | None = None) -> int:
             )
         out = append_records(records, paths.evaluations / args.experiment_id / "records.jsonl")
         log.info("%d record(s) appended to %s", len(records), out)
+        print(format_table(summarize(records)))
+    elif args.command == "evaluate-split":
+        test = set(json.loads(args.split.read_text())["test"])
+        entries = [e for e in read_index(args.index) if e.scene_id in test]
+        records = []
+        skipped: list[str] = []
+        no_fire: list[str] = []
+        for e in entries:
+            pred_dir = paths.predictions / e.scene_id
+            files = [pred_dir / f"{m}__{args.horizon_h:g}h.json" for m in args.models]
+            if not all(f.exists() for f in files):
+                skipped.append(e.scene_id)  # every model must be scored on the same scenes
+                continue
+            scene = load_scene(paths.root / e.scene_dir)
+            if args.require_current_fire:
+                cur = scene.inputs().get(args.current_fire_layer)
+                if cur is None or not cur.data[0][cur.valid[0]].any():
+                    no_fire.append(e.scene_id)
+                    continue
+            records += evaluate(
+                scene,
+                [load_prediction(f) for f in files],
+                args.experiment_id,
+                current_fire_layer=args.current_fire_layer or None,
+                threshold=args.threshold,
+            )
+        if no_fire:
+            log.info("%d test scene(s) excluded: no burning cell at as_of", len(no_fire))
+        if skipped:
+            log.warning(
+                "%d test scene(s) skipped (a model has no prediction): %s",
+                len(skipped),
+                skipped[:10],
+            )
+        out = append_records(records, paths.evaluations / args.experiment_id / "records.jsonl")
+        log.info(
+            "%d record(s) over %d scene(s) -> %s", len(records), len(entries) - len(skipped), out
+        )
         print(format_table(summarize(records)))
     elif args.command == "split":
         samples = [SampleInfo.from_entry(e) for e in read_index(args.index)]

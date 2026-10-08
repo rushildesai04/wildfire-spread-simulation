@@ -135,3 +135,19 @@ def test_spec_errors(dataset: tuple[DataPaths, Path]) -> None:
     x, y, yv = training_pair(scene, SPEC, 24)
     assert y.shape == scene.spec.grid.shape and yv.all()
     assert not any(n.startswith("fire_mask_future") for n in x.names)
+
+
+def test_circular_transform(dataset: tuple[DataPaths, Path, Path]) -> None:
+    paths, index = dataset
+    scene = load_scene(paths.root / read_index(index)[1].scene_dir)
+    spec = TensorSpec(
+        channels=(
+            ChannelSpec(layer="aspect", band="aspect", transform="sin_deg"),
+            ChannelSpec(layer="aspect", band="aspect", transform="cos_deg"),
+        ),
+        include_valid_channels=False,
+    )
+    t = stack_inputs(scene.inputs(), spec)
+    assert t.names == ("aspect.aspect|sin_deg", "aspect.aspect|cos_deg")
+    m = t.valid[0]
+    np.testing.assert_allclose(t.x[0][m] ** 2 + t.x[1][m] ** 2, 1.0, atol=1e-5)

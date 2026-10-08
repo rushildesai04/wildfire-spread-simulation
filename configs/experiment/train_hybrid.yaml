@@ -1,0 +1,19 @@
+# TrainConfig for the multi-fire experiment. device mps: fast, not bitwise reproducible.
+horizon_h: 24
+epochs: 30
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2
+seed: 0
+device: mps
+architecture: unet
+extra_features:
+- kind: prithvi_pca
+  n_components: 16
+- kind: prediction
+  model_name: pyretechnics

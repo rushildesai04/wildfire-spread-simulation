@@ -107,12 +107,27 @@ class ExternalCommandPhysics:
     def predict(self, inputs: SceneInputs, horizon_h: float) -> SpatialPrediction:
         grid = inputs.spec.grid
         fname = f"{self.output}.tif"
+        ign_ref = self.inputs_map.ignition
+        ign = inputs.get(ign_ref.layer)
+        if ign is not None:
+            i = [b.name for b in ign.meta.bands].index(ign_ref.band)
+            if not ign.data[i][ign.valid[i]].any():
+                # Nothing burning in the scene at as_of: the simulator's answer is "no spread".
+                # Returned explicitly (not an error) so every scene has a physics prediction.
+                return self._wrap(
+                    inputs, horizon_h, np.zeros(grid.shape, np.float32), no_ignition=True
+                )
         if self.workdir is not None:
             run_dir = self.workdir / f"{inputs.spec.scene_id}__{horizon_h:g}h"
             values = self._predict_in(inputs, horizon_h, run_dir, fname)
         else:
             with tempfile.TemporaryDirectory(prefix="physics-") as tmp:
                 values = self._predict_in(inputs, horizon_h, Path(tmp), fname)
+        return self._wrap(inputs, horizon_h, values)
+
+    def _wrap(
+        self, inputs: SceneInputs, horizon_h: float, values: np.ndarray, no_ignition: bool = False
+    ) -> SpatialPrediction:
         kind = (
             PredictionKind.BINARY if self.output == "arrival_time_h" else PredictionKind.PROBABILITY
         )
@@ -126,9 +141,13 @@ class ExternalCommandPhysics:
                 model_name=self.name,
                 model_version=self.version,
                 model_family=self.family,
-                grid=grid,
+                grid=inputs.spec.grid,
                 inputs_used=self.required_inputs,
-                params={"command0": Path(self.command[0]).name, "output": self.output},
+                params={
+                    "command0": Path(self.command[0]).name,
+                    "output": self.output,
+                    "no_ignition": no_ignition,
+                },
             ),
             values=values,
         )

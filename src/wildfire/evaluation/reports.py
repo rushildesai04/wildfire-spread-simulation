@@ -104,3 +104,65 @@ def format_table(rows: Sequence[dict[str, Any]]) -> str:
 def dump_json(rows: Sequence[dict[str, Any]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(list(rows), indent=2))
+
+
+def fire_level_means(
+    records: Sequence[EvaluationRecord], metric: str
+) -> dict[str, dict[str, float]]:
+    """model_name -> fire_id -> mean of the metric over that fire's scenes (undefined skipped)."""
+    acc: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    for r in records:
+        v = r.metrics.get(metric)
+        if v is not None and not math.isnan(float(v)):
+            acc[r.model_name][r.fire_id].append(float(v))
+    return {m: {f: sum(v) / len(v) for f, v in fires.items()} for m, fires in acc.items()}
+
+
+def bootstrap_by_fire(
+    records: Sequence[EvaluationRecord],
+    metric: str,
+    n_boot: int = 2000,
+    seed: int = 0,
+    baseline: str | None = None,
+) -> list[dict[str, Any]]:
+    """Mean metric per model with 95 % CIs from resampling FIRES (not scenes).
+
+    Scenes of one fire are strongly correlated, so the fire is the unit of resampling. Each
+    model's mean is the mean of its per-fire means. With ``baseline``, also reports the paired
+    difference (model - baseline) over fires both models were scored on, with its CI and the
+    fraction of bootstrap samples where the difference is > 0.
+    """
+    import numpy as np
+
+    per = fire_level_means(records, metric)
+    rng = np.random.default_rng(seed)
+    rows = []
+    base = per.get(baseline or "", {})
+    for model in sorted(per):
+        fires = sorted(per[model])
+        vals = np.array([per[model][f] for f in fires])
+        idx = rng.integers(0, len(vals), size=(n_boot, len(vals)))
+        boots = vals[idx].mean(axis=1)
+        row: dict[str, Any] = {
+            "model_name": model,
+            "metric": metric,
+            "n_fires": len(vals),
+            "mean": float(vals.mean()),
+            "ci_low": float(np.percentile(boots, 2.5)),
+            "ci_high": float(np.percentile(boots, 97.5)),
+        }
+        if baseline and model != baseline:
+            common = [f for f in fires if f in base]
+            if common:
+                d = np.array([per[model][f] - base[f] for f in common])
+                di = rng.integers(0, len(d), size=(n_boot, len(d)))
+                db = d[di].mean(axis=1)
+                row.update(
+                    diff_vs=baseline,
+                    diff=float(d.mean()),
+                    diff_ci_low=float(np.percentile(db, 2.5)),
+                    diff_ci_high=float(np.percentile(db, 97.5)),
+                    p_diff_gt_0=float((db > 0).mean()),
+                )
+        rows.append(row)
+    return rows

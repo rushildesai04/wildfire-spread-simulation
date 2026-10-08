@@ -13,6 +13,7 @@ import torch
 
 from wildfire.core.prediction import ModelFamily, PredictionKind, PredictionMeta, SpatialPrediction
 from wildfire.core.scene import SceneInputs
+from wildfire.modeling.learned.features import FeatureSpec, PrithviPCA, extra_channels
 from wildfire.modeling.learned.networks import build_network, required_multiple
 from wildfire.modeling.learned.train import predict_full
 from wildfire.modeling.tensors import NormalizationStats, TensorSpec, stack_inputs
@@ -32,6 +33,8 @@ class LearnedSceneModel:
         self.run = json.loads((self.run_dir / "run.json").read_text())
         self.spec = TensorSpec.model_validate(self.run["tensor_spec"])
         self.norm = NormalizationStats.load(self.run_dir / "norm.json")
+        pca_path = self.run_dir / "pca.npz"
+        self.pca = PrithviPCA.load(pca_path) if pca_path.exists() else None
         cfg = self.run["config"]
         self.architecture: str = cfg["architecture"]
         self.horizon_h: float = float(cfg["horizon_h"])
@@ -57,8 +60,19 @@ class LearnedSceneModel:
         t = stack_inputs(inputs, self.spec, self.norm)
         if list(t.names) != self.run["channels"]:
             raise ValueError("scene channel layout differs from the trained model's")
+        x = t.x
+        specs = [
+            FeatureSpec.model_validate(f) for f in self.run["config"].get("extra_features", [])
+        ]
+        if specs:
+            ex, names = extra_channels(
+                specs, inputs.spec.scene_id, Path(self.run["feature_root"]), horizon_h, self.pca
+            )
+            if names != self.run["extra_channels"]:
+                raise ValueError("extra feature channels differ from the trained model's")
+            x = np.concatenate([x, ex])
         assert self._net is not None
-        prob = predict_full(self._net, t.x, self.multiple, torch.device("cpu"))
+        prob = predict_full(self._net, x, self.multiple, torch.device("cpu"))
         return SpatialPrediction(
             meta=PredictionMeta(
                 scene_id=inputs.spec.scene_id,

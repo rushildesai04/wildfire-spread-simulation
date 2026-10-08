@@ -42,6 +42,11 @@ class PersistenceBaseline:
     version: str = "1"
     family: ModelFamily = ModelFamily.BASELINE
 
+    def __post_init__(self) -> None:
+        # The model's name must equal the model_name on its predictions (file names, records).
+        if self.buffer_m and self.name == "persistence":
+            object.__setattr__(self, "name", f"persistence_buf{self.buffer_m:g}m")
+
     def predict(self, inputs: SceneInputs, horizon_h: float) -> SpatialPrediction:
         check_required_inputs(inputs, (self.fire_layer,))
         layer = inputs.layers[self.fire_layer]
@@ -59,7 +64,7 @@ class PersistenceBaseline:
                 as_of=inputs.spec.as_of,
                 horizon_h=horizon_h,
                 kind=PredictionKind.BINARY,
-                model_name=self.name if not self.buffer_m else f"{self.name}_buf{self.buffer_m:g}m",
+                model_name=self.name,
                 model_version=self.version,
                 model_family=self.family,
                 grid=grid,

@@ -40,6 +40,9 @@ class ChannelSpec(BaseModel):
     band: str | None = None
     """Band name; None means every band of the layer, in layer order."""
     encoding: Literal["value", "one_hot"] = "value"
+    transform: Literal["sin_deg", "cos_deg"] | None = None
+    """For circular quantities in degrees (aspect, wind direction): emit sin or cos so that
+    359 deg and 1 deg are neighbours. Use one channel spec per component."""
     classes: tuple[int, ...] | None = None
     """Fixed vocabulary for one_hot (e.g. the FBFM40 codes)."""
 
@@ -87,7 +90,8 @@ def _expand(
                     raise ValueError(f"one_hot channel {ch.layer}.{b} needs `classes`")
                 out += [(f"{ch.layer}.{b}=={c}", ch, idx, c) for c in ch.classes]
             else:
-                out.append((f"{ch.layer}.{b}", ch, idx, None))
+                suffix = f"|{ch.transform}" if ch.transform else ""
+                out.append((f"{ch.layer}.{b}{suffix}", ch, idx, None))
     return out
 
 
@@ -123,7 +127,12 @@ def stack_inputs(
         else:
             if kind is ValueKind.CATEGORICAL:
                 raise TypeError(f"categorical layer {ch.layer} must use encoding: one_hot")
-            xs.append(data.astype(np.float32))
+            arr = data.astype(np.float32)
+            if ch.transform == "sin_deg":
+                arr = np.sin(np.deg2rad(arr)).astype(np.float32)
+            elif ch.transform == "cos_deg":
+                arr = np.cos(np.deg2rad(arr)).astype(np.float32)
+            xs.append(arr)
             normalizable.append(kind is ValueKind.CONTINUOUS)
         vs.append(valid.copy())
         names.append(name)

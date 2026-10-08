@@ -20,6 +20,9 @@ Every provider sets `TemporalInfo` for its layers and drops data not admissible 
 | `goes_fdc` | geostationary thermal fire | GOES-16/17/18 ABI FDC (CONUS) | none | 2 km nadir, 5 min | observation, reported creation time |
 | `firms` | polar-orbiting active fire, labels | NASA FIRMS VIIRS 375 m, MODIS 1 km | **FIRMS_MAP_KEY** (API mode) | 375 m / 1 km, several passes/day | observation, +3 h latency; targets after as_of |
 | `nifc_fire_history` | disturbance history | NIFC Interagency Fire Perimeter History | none | vector → grid | prior fire years only, +90 d latency |
+| `wildland_almanac` | annual fuels/canopy (CA), vegetation, hydrology | Wildland Almanac – California v2026.1 (Source Cooperative) | none | 30 m, annual water years 1985–2025 | static versioned (latest complete water year before as_of) |
+| `smops_soil_moisture` | satellite surface soil moisture | NOAA SMOPS CDR (CoastWatch ERDDAP `noaacwSMcdrDaily`) | none | 0.25°, daily, 2002–2022 | observation, UTC day + 24 h latency; reprocessed CDR flagged |
+| `lfmc_globe` | live fuel moisture | Globe-LFMC 2.0 field samples (figshare, CC0) → inverse-distance weighting | none | sites → grid | observation, sample day + 7 d; published archive used as real-time proxy (flagged) |
 | `local_raster` | anything | user GeoTIFF | n/a | as file | declared by researcher |
 
 Derived (pipeline `derived:` block): `slope`, `aspect` (Horn 1981) from any metric elevation layer.
@@ -141,6 +144,29 @@ incident catalogue (no auth).
 - **Cohort definition:** final acreage is used only to select which fires are included, and that is recorded under `_catalog`.
 - **Why these layers can't give progression:** the public WFIGS layers hold one final perimeter per incident, e.g. Caldor's perimeter is dated 2026-08-24, a later certification. They cannot provide daily progression targets.
 
+### Wildland Almanac (California): `wildland_almanac`
+- **Access:** Source Cooperative STAC (`data.source.coop/wildland-almanac/california/v2026.1`), anonymous COG windows, CC BY 4.0. Documentation PDF pages are cited in the code.
+- **Data:** annual 30 m `Fire_LCP`, an FBFM40 fuel model plus CC/CH/CBH/CBD, for every water year 1985–2025. Also vegetation fractions and hydrology.
+- **Leakage rule:** `water_year: auto` picks the latest **complete** water year before as_of (Oct–Sep), so the year containing the fire is never used. Tested at the 30 Sep / 1 Oct boundary.
+- **Why it matters:** this fixes LANDFIRE's 2017–2021 disturbance gap for California, because fuels reflect the previous year's fires. The release is 2026, so it needs `versioned_static_rule: condition_date`.
+- **Canopy zeros:** Fire_LCP encodes "no forest canopy" as 0 (which is also nodata). Where the fuel model is valid, canopy 0 is emitted as a valid zero (flag `canopy_zero_where_fuel_valid`).
+
+### NOAA SMOPS soil moisture: `smops_soil_moisture`
+- **Access:** NOAA CoastWatch ERDDAP griddap `noaacwSMcdrDaily`, variable `sm` (m³ m⁻³), `.nc` subsets, keyless.
+- **Data:** blended SMAP, SMOS, AMSR2, ASCAT and more; 0.25° daily; 2002-07 to 2022-12.
+- **Time:** the day is 00Z–00Z, with a 24 h latency. It is a reprocessed CDR (Yin et al. 2022), flagged `cdr_reprocessed_values`.
+- **Live evidence:** Caldor 2021-08-27 reads 0.21–0.23 m³ m⁻³.
+
+### Live fuel moisture: `lfmc_globe`
+- **Access:** Globe-LFMC 2.0 (Yebra et al. 2024, *Sci. Data*), figshare 25413790, CC0. Field samples are spatialised by inverse-distance weighting within `max_distance_km`. Only samples from on or before as_of minus 7 days are used, and none older than `max_age_days`. Site IDs and dates are recorded in provenance.
+- **Why this source:**
+  - the legacy NFMD endpoint is dead;
+  - the FEMS successor gates sample values behind login;
+  - Rao et al. (2020) gridded maps are Earth-Engine-only.
+  
+  Globe-LFMC is the CC0 superset of those field samples.
+- **Live evidence:** Caldor 2021-08-29, 27 sites, scene median 101 % (nearest site 7 km away: manzanita at 108 % on 08-16).
+
 ### Local raster: `local_raster`
 Any GeoTIFF with declared value kind, units and temporal info. A declared time that is not admissible at as_of makes the layer *missing*, not an error, so a time series uses it only from its availability onward.
 
@@ -148,6 +174,6 @@ Any GeoTIFF with declared value kind, units and temporal info. A declared time t
 
 | Candidate | Status / reason |
 |---|---|
-| SMAP soil moisture (SPL4SMGP) | Needs an Earthdata login (not provided). Soil moisture now comes keylessly from HRRR `SOILW`/`MSTAV`. |
-| Live fuel moisture | No keyless gridded product with verifiable access found. Candidates (SAR-derived LFMC maps, Rao et al. 2020) are distributed via Google Earth Engine, which needs authentication. Simulators use documented live-moisture scenarios instead; gridMET fm100/fm1000 give *dead* fuel moisture. |
+| SMAP L4 directly | Needs an Earthdata login. SMAP is covered through SMOPS (which blends SMAP) and HRRR `SOILW`. |
+| Gridded LFMC maps (Rao et al. 2020) | Google Earth Engine only (needs authentication). Field-sample LFMC is used via `lfmc_globe`. |
 | Daily fire progression perimeters | Public WFIGS layers hold final perimeters only. FIRMS/GOES detections are the progression signal. |

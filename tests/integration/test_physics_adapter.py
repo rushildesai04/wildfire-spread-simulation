@@ -131,3 +131,22 @@ def test_model_config_paths_resolve_against_config_dir(tmp_path: Path) -> None:
         "{output}",
     ]
     assert out["workdir"] == os.path.normpath(tmp_path / "data/runs") and out["name"] == "x"
+
+
+def test_no_ignition_returns_explicit_no_spread(scene: WildfireScene, tmp_path: Path) -> None:
+    """A scene with nothing burning at as_of gets an all-zero 'no spread' physics prediction
+    (flagged no_ignition) rather than an error, without running the simulator."""
+    from dataclasses import replace
+
+    from wildfire.core.layers import Layer
+    from wildfire.core.scene import SceneInputs
+
+    fire = scene.inputs().layers["active_fire"]
+    empty = Layer(meta=fire.meta, data=np.zeros_like(fire.data), valid=fire.valid.copy())
+    inputs = scene.inputs()
+    inputs = SceneInputs(
+        spec=inputs.spec, layers={**inputs.layers, "active_fire": empty}, missing=inputs.missing
+    )
+    model = replace(_model(tmp_path), command=("/nonexistent/sim", "{bundle}", "{output}"))
+    pred = model.predict(inputs, 12.0)
+    assert pred.meta.params["no_ignition"] is True and float(pred.values.sum()) == 0.0
