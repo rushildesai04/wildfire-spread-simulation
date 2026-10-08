@@ -107,3 +107,27 @@ def test_registry_factory(tmp_path: Path) -> None:
     )
     assert isinstance(m, ExternalCommandPhysics) and m.inputs_map.weather_layer is None
     assert np.isclose(m.timeout_s, 3600.0)
+
+
+def test_model_config_paths_resolve_against_config_dir(tmp_path: Path) -> None:
+    import os
+
+    from wildfire.modeling.cli import resolve_config_paths
+
+    base = tmp_path / "configs"
+    out = resolve_config_paths(
+        {
+            "command": ["mpirun", "../sim/env/bin/python", "/abs/run.py", "{bundle}", "{output}"],
+            "workdir": "../data/runs",
+            "name": "x",
+        },
+        base,
+    )
+    assert out["command"] == [
+        "mpirun",
+        os.path.normpath(tmp_path / "sim/env/bin/python"),
+        "/abs/run.py",
+        "{bundle}",
+        "{output}",
+    ]
+    assert out["workdir"] == os.path.normpath(tmp_path / "data/runs") and out["name"] == "x"

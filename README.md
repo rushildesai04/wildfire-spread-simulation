@@ -6,10 +6,13 @@ observations, weather), predict the near-term spatial fire state, and compare th
 forecast with physics-based spread and a hybrid of the two, under held-out fires, years,
 regions, and ecosystems.
 
-This repository currently contains the data foundation (scene construction, providers,
-alignment, caching, provenance, leakage checks), model/physics/evaluation contracts, one
-reference baseline, and tests. **There is no trained research model and there are no
-research results yet.**
+This repository contains:
+- the data foundation: scene construction, 11 providers, alignment, caching, provenance, leakage checks;
+- three integrated physics simulators (pyretechnics, ELMFIRE, FARSITE);
+- reference learned baselines (U-Net, pixel logistic) with leakage-safe training;
+- evaluation tooling and tests.
+
+**No research results exist yet.** Only single-scene smoke runs have been done.
 
 ## 1. Research objective
 
@@ -102,12 +105,28 @@ python -m wildfire.evaluation split --index data/datasets/ca_2021/index.jsonl \
 python -m wildfire.modeling fit-normalization --index data/datasets/ca_2021/index.jsonl \
     --split data/splits/ca_2021.json --tensor-spec configs/tensor_spec_example.yaml --out data/norm/ca_2021.json
 python -m wildfire.modeling predict --scene <scene_dir> --model external_physics \
-    --model-config configs/physics_external_example.yaml           # once a simulator is chosen
+    --model-config configs/physics_elmfire.yaml                    # or physics_pyretechnics / physics_farsite
+python -m wildfire.modeling train --index data/datasets/ca_2021/index.jsonl \
+    --split data/splits/ca_2021.json --tensor-spec configs/tensor_spec_example.yaml \
+    --config configs/train_unet_example.yaml --out data/runs/unet_ca_2021   # needs pip install -e ".[learn]"
+python -m wildfire.modeling predict --scene <scene_dir> --model learned --model-config <run.yaml with run_dir: ...>
 ```
 
 Offline equivalent of the dataset steps: `configs/example_dataset_offline.yaml`.
 
-### API keys (add last)
+### Physics simulators (optional, built locally)
+
+```bash
+simulators/pyretechnics/install.sh   # isolated Python 3.11 env (pyretechnics pins NumPy 1.26)
+simulators/elmfire/install.sh        # needs gfortran + Open MPI (Homebrew: gcc, open-mpi)
+simulators/farsite/install.sh        # needs a C++ toolchain + make
+pytest -m simulator                  # contract + spread-direction tests for each built simulator
+```
+
+Each `simulators/<name>/README.md` documents the pinned version, unit and orientation
+conventions (with source citations), and the fuel-moisture scenario used.
+
+### API keys
 
 | Variable | Needed for | Without it |
 |---|---|---|
@@ -138,8 +157,9 @@ are written to a staging directory and swapped in; `--overwrite` is required to 
 ## 7. Tests
 
 ```bash
-pytest                 # offline suite (default deselects live tests)
-pytest -m live         # hits Earth Search / AWS (and FIRMS if FIRMS_MAP_KEY is set)
+pytest                 # offline suite (deselects live and simulator tests)
+pytest -m live         # hits the real providers (FIRMS/LANDFIRE need .env keys)
+pytest -m simulator    # needs simulators/*/install.sh
 ruff check src tests && ruff format --check src tests && mypy
 ```
 
@@ -165,11 +185,12 @@ only). See [docs/data_sources.md](docs/data_sources.md).
 
 ## 10. Known limitations
 
-* No physics simulator is bundled (adapter + bundle format exist; the choice is open).
-* No learned research model; `tensors.py` provides the input layout and normalisation only.
+* Simulator moisture inputs are documented dry-season scenarios (no live fuel moisture data);
+  simulators are not calibrated per fire.
+* Learned models are reference baselines; the research architecture (foundation-model
+  encoders, fusion) is not implemented yet.
 * `available_at` is an *assumed* latency for Sentinel-2 (24 h), Landsat (7 d), FIRMS (3 h),
   HRRR (2 h), gridMET (24 h); GOES uses reported creation times.
-* FIRMS live API and LANDFIRE live jobs untested until keys are added.
 * Optical masks (SCL, QA_PIXEL) have no smoke class.
 * FIRMS footprints are axis-aligned rectangles (true VIIRS footprints are rotated and grow
   off-nadir). Absence of detection is not absence of fire (cloud, smoke, overpass gaps).

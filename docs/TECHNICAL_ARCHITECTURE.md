@@ -5,9 +5,11 @@ This is the reference for how the repository is built: package structure, the sc
 Companion documents: [README](../README.md) (setup and commands), [data_sources.md](data_sources.md) (per-provider access details and verification notes), [agent_log.md](agent_log.md) (Agent Track log).
 
 State as of 2026-10-08:
-- 11 data providers implemented. 9 are keyless and verified live; 2 need keys (FIRMS, LANDFIRE).
-- Dataset, split, tensor, physics-adapter and evaluation tooling implemented.
-- There is no trained research model and no bundled fire simulator. No research results exist yet.
+- 11 data providers, all verified live (FIRMS and LANDFIRE with keys from `.env`).
+- Three physics simulators integrated and verified on real data: pyretechnics, ELMFIRE, FARSITE.
+- Reference learned baselines implemented (U-Net, pixel logistic) with leakage-safe training.
+- Dataset, split, tensor and evaluation tooling implemented.
+- No research results exist yet: only single-scene smoke runs.
 
 ---
 
@@ -92,15 +94,21 @@ wildfire-spread-simulation/
 │   ├── tensor_spec_example.yaml       channel layout for learning
 │   └── physics_external_example.yaml  external simulator adapter params
 ├── docs/                          this file, data_sources.md, agent_log.md
+├── simulators/                    external fire simulators (each: install.sh, run.py, translate.py, README)
+│   ├── pyretechnics/              Python 3.11 isolated env (env/ git-ignored)
+│   ├── elmfire/                   Fortran+MPI build from pinned source (src/, build/ git-ignored)
+│   └── farsite/                   C++ command-line FARSITE build + patches (src/, build/ git-ignored)
 ├── scripts/make_fixtures.py       deterministic synthetic fixtures (byte-identical regeneration)
 ├── src/wildfire/
 │   ├── core/          grid, temporal, layers, scene, prediction, dataset, io, provenance, paths, reproducibility
 │   ├── data/          config, pipeline, alignment, terrain, derived, cache, http,
 │   │   │              dataset_builder, fire_catalog, cli
 │   │   └── providers/ base, stac, raster_io, sentinel2, landsat, planetary (3DEP), copernicus_dem,
-│   │                  landfire, hrrr, gridmet, goes_fdc, firms, fire_history, local_raster
+│   │                  landfire (+ landfire_lfps), hrrr (+ hrrr_core), gridmet, goes_fdc, firms,
+│   │                  fire_history, local_raster
 │   ├── modeling/      interfaces, baselines, registry, tensors, cli
-│   │   └── physics/   bundle (simulator inputs), external (subprocess adapter)
+│   │   ├── physics/   bundle (simulator inputs), external (subprocess adapter)
+│   │   └── learned/   networks (U-Net, pixel logistic), train, model (optional [learn] extra)
 │   └── evaluation/    metrics, evaluator, strata, splits, reports, cli
 ├── tests/
 │   ├── unit/          21 modules (offline)
@@ -273,11 +281,11 @@ $WILDFIRE_DATA_DIR (default ./data)
 | `landsat_c2l2_planetary` | optical + LST (K) | Planetary Computer `landsat-c2-l2`, SAS-signed | none | 30 m | observation, +7 d assumed latency |
 | `copernicus_dem_earthsearch` | terrain (global) | Earth Search `cop-dem-glo-30`, public S3 | none | 30 m | static invariant |
 | `usgs_3dep_planetary` | terrain (US DTM) | Planetary Computer `3dep-seamless` | none | 10/30 m | static invariant |
-| `landfire_lfps` | fuels (FBFM40/13, EVT), canopy (CC/CH/CBH/CBD) | LFPS async job API | `LANDFIRE_EMAIL` | 30 m | static versioned; release date declared |
-| `hrrr_aws` | hourly weather forecast | NOAA `noaa-hrrr-bdp-pds`, GRIB2 byte ranges via `.idx` | none | 3 km | forecast, cycle + 2 h ≤ as_of |
+| `landfire_lfps` | fuels (FBFM40/13, EVT), canopy (CC/CH/CBH/CBD) | LFPS async job API | `LANDFIRE_EMAIL` | 30 m | static versioned; LF2016 release 07/2020 *reported*, others declared |
+| `hrrr_aws` | hourly weather forecast; soil moisture (SOILW 0/10/30 cm, MSTAV) | NOAA `noaa-hrrr-bdp-pds` wrfsfc + wrfprs, GRIB2 byte ranges via `.idx` | none | 3 km | forecast, cycle + 2 h ≤ as_of |
 | `gridmet` | daily weather, dead fuel moisture | THREDDS NCSS (NetCDF-3) | none | ~4 km | observation, day 07Z–07Z + 24 h |
 | `goes_fdc` | 5-min geostationary fire detections, FRP | NOAA `noaa-goes16/17/18` ABI-L2-FDCC | none | 2 km nadir | observation, reported creation time |
-| `firms` | VIIRS active fire; **targets** | FIRMS Area API or local CSV | `FIRMS_MAP_KEY` | 375 m | input `t + 3 h ≤ as_of`; target `as_of < t ≤ as_of + h` |
+| `firms` | VIIRS 375 m / MODIS 1 km active fire; **targets** | FIRMS Area API or local CSV | `FIRMS_MAP_KEY` | 375 m / 1 km | input `t + 3 h ≤ as_of`; target `as_of < t ≤ as_of + h` |
 | `nifc_fire_history` | years since burn, burn count | NIFC perimeter history FeatureServer | none | vector → grid | prior fire years + 90 d |
 | `local_raster` | any GeoTIFF | local file, declared metadata | — | file | declared; inadmissible → missing |
 
@@ -292,7 +300,14 @@ Selection behaviour worth knowing:
 - **HRRR.** Uses the newest cycle that is available by `as_of` and reaches `as_of + max_lead` (00/06/12/18Z cycles run to f48, others to f18). The analysis (f00) is never used. Bands are named by lead after `as_of` (`u10_f03`). Winds are rotated from grid-relative to earth-relative.
 - **gridMET.** Only days that ended (07Z) plus the latency before `as_of` are used, so the `as_of` day is never included. Scale and offset are read per file.
 - **GOES.** Scans created after `as_of` are dropped. Nearest resampling keeps the 2–4 km pixel footprints as blocks. The geotransform was verified against the file's scan-angle coordinates (< 0.2 m).
-- **FIRMS.** VIIRS only. Footprints are rasterised as scan × track rectangles. Detections in the last 3 h before `as_of` count as neither input nor target.
+- **FIRMS.**
+  - VIIRS and MODIS are supported. The sensor is detected from the CSV header, and a mismatch is rejected.
+  - MODIS confidence is classed low/nominal/high at 30 % and 80 %, per the MODIS C6.1 User Guide.
+  - Footprints are rasterised as scan × track rectangles.
+  - Detections in the last 3 h before `as_of` count as neither input nor target.
+- **LANDFIRE.**
+  - LFPS offers LF2016 and LF2022+. For fires in 2017–2021, LF2016 is the only version without the fire's own scar.
+  - Its release (07/2020) is cited from the LF2016 Remap closeout report.
 - **Fire history.** The current fire and same-year fires are never included.
 
 Full access details, verified facts and limitations per provider: [data_sources.md](data_sources.md).
@@ -320,7 +335,7 @@ python -m wildfire.data build-dataset  → scenes for every fire × reference ti
 | `PhysicsSpreadModel` | same signature, plus `required_inputs` | fail fast when inputs are missing |
 | `HybridModel` | `predict(inputs, horizon_h, physics: SpatialPrediction)` | physics output used as an extra input; physics-as-loss belongs in training code |
 
-- **Registry.** `registry.py` maps `persistence` and `external_physics` to constructors. Parameters come from `--model-config` YAML.
+- **Registry.** `registry.py` maps `persistence`, `external_physics` and `learned` to constructors. Parameters come from `--model-config` YAML; relative paths in it resolve against the config file's directory.
 - **Baseline.** `PersistenceBaseline` is a reference floor (current fire, optionally buffered), not a research model.
 - **Planned subpackages.** `encoders/`, `fusion/`, `heads/`, `hybrid/` will be created when there is code for them.
 
@@ -346,7 +361,33 @@ python -m wildfire.data build-dataset  → scenes for every fire × reference ti
   - units, provenance and the output contract.
 - **Weather rule.** Weather must be a **forecast issued ≤ as_of**. Observed weather over the horizon requires `allow_non_forecast_weather`, which is recorded as an oracle experiment.
 - **Adapter.** `ExternalCommandPhysics` runs any simulator as a subprocess: an argv list with `{bundle}` and `{output}` placeholders, no shell, a timeout and a minimal environment. It reads `arrival_time_h.tif` (binary prediction: arrival ≤ horizon) or `burn_probability.tif` (ensembles), and keeps logs per run.
-- **No simulator bundled.** Choosing one is an open decision (§10). pyretechnics pins Python 3.11 and NumPy 1.26, hence the separate-environment design.
+- **Integrated simulators.** Each lives under `simulators/<name>/` with `install.sh`, a standalone `run.py` that never imports `wildfire`, a unit-tested `translate.py`, a README of verified conventions and assumptions, and `configs/physics_<name>.yaml`.
+
+| Simulator | Source / build | Runtime env | Method | Caldor 24 h smoke (s) |
+|---|---|---|---|---|
+| pyretechnics 2026.8.10 | PyPI | isolated Python 3.11 / NumPy 1.26 | Rothermel surface + crown, Eulerian level set | ~5 |
+| ELMFIRE 1.1 (`cbf924a`) | GitHub, gfortran + Open MPI; Apple-linker `-unroll` fix | main venv for the wrapper; GDAL CLI shim | Rothermel, level set, deterministic | ~16 |
+| FARSITE command line (`4537d60`, public domain) | GitHub `mbedward/farsite`; macOS patches + edge-of-domain crash fix | main venv for the wrapper | Huygens elliptical wavelets | ~24 |
+
+- **Moisture.** None of the scenes has live fuel moisture, so each wrapper uses a documented, cited scenario and records it per run in an `*_assumptions.json` sidecar:
+  - dead 100 h comes from gridMET `fm100`;
+  - pyretechnics and FARSITE use Scott & Burgan D2 (low) for the other classes;
+  - ELMFIRE derives 1 h and 10 h moisture from Fosberg EMC(T, RH) using HRRR forecasts.
+- **Orientation (finding F-8).** pyretechnics treats increasing row index as north. Its wrapper flips north-up inputs and outputs. ELMFIRE and FARSITE are georeferenced north-up and need no flip.
+- **Direction tests.** Every simulator has direction tests: wind from S → north, from N → south, from W → east, and upslope → north. Each was mutation-checked to fail if the orientation is broken.
+
+### 6.4 Learned baselines (`learned/`, optional `[learn]` extra)
+
+- **Architectures.** `pixel_logistic` (a 1×1 convolution: per-pixel logistic regression on the tensor channels, no spatial context) and a compact `unet`. These are reference baselines, not the research model.
+- **`train()`:**
+  - reads only `train` scenes from the split, and refuses any train/test overlap or a fire on both sides;
+  - carves validation **fires** (seeded) from the training fires;
+  - fits normalisation on train-minus-validation scenes only and checks it against validation and test;
+  - computes masked BCE loss on target-valid pixels with automatic `pos_weight`;
+  - selects the checkpoint by validation IoU.
+- **Run directory.** `model.pt`, `norm.json`, and `run.json` (config, channel layout, scene and fire lists, history, versions).
+- **Reproducibility.** CPU training is bitwise reproducible (tested).
+- **Inference.** `LearnedSceneModel` returns probability predictions. It errors on a horizon or channel-layout mismatch, and warns when predicting on a training scene.
 
 ---
 
@@ -383,7 +424,8 @@ python -m wildfire.data build-dataset  → scenes for every fire × reference ti
 | `python -m wildfire.data build-dataset --config F [--overwrite] [--strict]` | scenes for fires × times, plus the index |
 | `python -m wildfire.evaluation split --index I --strategy S (--test-groups … \| --test-fraction f) [--buffer-km k --buffer-days d] --out F` | leakage-safe split |
 | `python -m wildfire.modeling fit-normalization --index I --split F --tensor-spec T --out N` | train-only channel statistics |
-| `python -m wildfire.modeling predict --scene D --model {persistence,external_physics} [--model-config Y] [--horizon-h h]` | predictions |
+| `python -m wildfire.modeling train --index I --split F --tensor-spec T --config C --out RUN` | train a learned baseline |
+| `python -m wildfire.modeling predict --scene D --model {persistence,external_physics,learned} [--model-config Y] [--horizon-h h]` | predictions |
 | `python -m wildfire.evaluation evaluate --scene D --predictions P… --experiment-id E` | score and append records |
 | `python -m wildfire.evaluation summarize --experiment-id E [--by fields…]` | aggregate |
 
@@ -413,9 +455,10 @@ Every command accepts `--data-dir` (default `$WILDFIRE_DATA_DIR` or `./data`) an
 
 | Suite | Count / result (2026-10-08) |
 |---|---|
-| Offline unit + integration | 212 passed |
-| Live (`pytest -m live`) | 8 passed, 2 skipped (FIRMS, LANDFIRE need keys) |
-| ruff, mypy (58 files) | pass |
+| Offline unit + integration (`pytest`) | 275 passed |
+| Simulators (`pytest -m simulator`, needs `simulators/*/install.sh`) | 15 passed |
+| Live (`pytest -m live`, keys in `.env`) | 11 passed |
+| ruff, mypy (64 files) | pass |
 
 Covered areas:
 - CRS and grid handling; alignment (categorical safety, nodata, float sentinels, mask zero-rewrite);
@@ -425,7 +468,7 @@ Covered areas:
 - splits, buffers and normalisation leakage;
 - metrics; the physics adapter with a test-only fake simulator; package boundaries; the CLI chain.
 
-Regression tests for F-1, F-3 and F-6 were mutation-checked: each fails on the pre-fix code.
+Regression tests for F-1, F-3, F-6 and F-8 were mutation-checked: each fails on the pre-fix code.
 
 **Findings fixed during development:**
 
@@ -435,6 +478,9 @@ Regression tests for F-1, F-3 and F-6 were mutation-checked: each fails on the p
 | F-2 | slope computed where the DEM centre cell is nodata | spurious terrain values |
 | F-3 | gaps between float clips filled with 0 | fake 0 m elevation |
 | F-6 | float32-min nodata (USGS/LANDFIRE) rejected by `rasterio.merge` | entire layer silently zero and "valid" |
+| F-8 | pyretechnics given north-up arrays (it treats rows as increasing northward) | every physics run mirrored north–south (wind and slope) |
+| — | Upstream FARSITE station-grid index not clamped | segfault whenever a fire reaches the domain edge (patched) |
+| — | Model-config paths resolved with `Path.resolve()` | venv `python` symlink resolved to the bare system interpreter, losing packages |
 
 An independent adversarial review graded the data path *Sound*, with no critical or high findings. Its three low-severity items were resolved.
 
@@ -449,15 +495,17 @@ An independent adversarial review graded the data path *Sound*, with no critical
 - **No progression perimeters.** Public NIFC layers hold final perimeters only.
 - **Coarse weather.** HRRR (3 km) and gridMET (~4 km) are much coarser than the 30 m grid. gridMET archive values have been reprocessed since first publication.
 - **Distance approximation.** Split buffers use an equirectangular bounding-box distance (adequate for 1–200 km).
-- **File size.** `landfire.py` (612 lines) and `hrrr.py` (565) exceed the ~500-line guideline; the planned split extracts an LFPS client module.
+- **Simulator inputs.** Simulator wrappers use area-mean or scenario moisture and, for FARSITE, a single weather stream. They are not tuned per fire.
 
-**Open decisions**
-1. **Fire simulator** for the physics baseline: pyretechnics, ELMFIRE or FARSITE/FlamMap. The adapter is agnostic.
-2. **LANDFIRE release dates.** No official dates are published, so configs must declare one.
-3. **Landsat latency.** 7 days is assumed; choose a stricter value for operational experiments.
-4. **Learned model architecture.** Encoders, fusion and heads are deliberately not implemented yet.
+**Decisions taken (2026-10-08)**
+1. **Simulators.** All three are integrated, so physics comparisons can be run against every simulator.
+2. **LANDFIRE.** Use LF2016 for fires before 2022 (the only leak-free version). Its release date is cited. Configs declare dates for other versions.
+3. **Landsat latency.** 7 days is kept as the default.
+
+**Open**
+- **Research architecture.** The research model (foundation-model encoders, fusion, heads) is still open. `learned/` provides baselines and the training harness only.
+- **Simulator calibration.** Moisture scenarios are dry-season defaults, and the three simulators use different dead-moisture derivations by design (each follows its own documented inputs).
 
 **Not implemented**
-- SMAP soil moisture: needs an Earthdata login.
-- Gridded live fuel moisture: no public product identified.
-- MODIS active fire.
+- SMAP soil moisture: needs an Earthdata login. HRRR `SOILW`/`MSTAV` is used instead.
+- Gridded live fuel moisture: no keyless product with verifiable access. Candidates are on Google Earth Engine, which needs authentication.

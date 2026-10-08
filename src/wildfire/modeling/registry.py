@@ -36,9 +36,18 @@ def _external_physics(
     )
 
 
+def _learned(run_dir: str, name: str = "learned") -> WildfireModel:
+    try:
+        from wildfire.modeling.learned.model import LearnedSceneModel
+    except ImportError as exc:  # torch is an optional extra
+        raise RuntimeError('learned models need PyTorch: pip install -e ".[learn]"') from exc
+    return LearnedSceneModel(run_dir=Path(run_dir), name=name)
+
+
 MODELS: dict[str, Callable[..., WildfireModel]] = {
     "persistence": PersistenceBaseline,
     "external_physics": _external_physics,
+    "learned": _learned,
 }
 
 

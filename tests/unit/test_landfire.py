@@ -28,13 +28,8 @@ from wildfire.core.temporal import AvailabilityBasis, TemporalKind
 from wildfire.data.cache import RawCache
 from wildfire.data.http import HttpClient
 from wildfire.data.providers.base import LayerRequest, LayerUnavailable
-from wildfire.data.providers.landfire import (
-    LFPS_BASE,
-    Landfire,
-    LandfireFormatError,
-    _parse_products,
-    _read_single_tif,
-)
+from wildfire.data.providers.landfire import LFPS_BASE, Landfire, LandfireFormatError
+from wildfire.data.providers.landfire_lfps import _parse_products, _read_single_tif
 
 AS_OF = datetime(2025, 8, 27, tzinfo=UTC)
 RELEASE = "2024-03-01T00:00:00Z"

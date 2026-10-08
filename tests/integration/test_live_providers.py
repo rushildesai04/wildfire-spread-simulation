@@ -79,3 +79,24 @@ def test_firms_api_live(tmp_path: Path) -> None:
     )
     scene = build_scene(cfg, DataPaths(tmp_path / "data"))
     assert scene.layers["active_fire"].data.sum() > 0  # Caldor was actively burning here
+
+
+@pytest.mark.skipif(not os.environ.get("FIRMS_MAP_KEY"), reason="FIRMS_MAP_KEY not set")
+def test_firms_modis_api_live(tmp_path: Path) -> None:
+    cfg = IngestConfig.model_validate(
+        {
+            "scene": {**SCENE, "bbox": [-120.25, 38.70, -120.05, 38.85]},
+            "layers": [
+                {
+                    "name": "active_fire",
+                    "provider": "firms",
+                    "required": True,
+                    "params": {"mode": "api", "source": "MODIS_SP"},
+                }
+            ],
+            "config_dir": str(tmp_path),
+        }
+    )
+    scene = build_scene(cfg, DataPaths(tmp_path / "data"))
+    layer = scene.layers["active_fire"]
+    assert layer.data.sum() > 0 and "modis_1km_footprints" in layer.meta.quality_flags

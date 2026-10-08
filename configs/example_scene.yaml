@@ -1,8 +1,7 @@
 # Live example: Caldor Fire (California, 2021) near Kyburz/Strawberry, ~9 x 11 km box.
 #   python -m wildfire.data ingest --config configs/example_scene.yaml
-# Keyless providers run as-is. Keyed providers are recorded as MISSING (not errors) until
-# their environment variables are set (see .env.example):
-#   FIRMS_MAP_KEY  -> active_fire + targets      LANDFIRE_EMAIL -> fuels, canopy (if required by LFPS)
+# Keyed providers need .env (see .env.example): FIRMS_MAP_KEY -> active_fire + targets,
+# LANDFIRE_EMAIL -> fuels/canopy. Without them those layers are recorded MISSING, not errors.
 
 scene:
   scene_id: caldor_2021-08-29T00
@@ -16,10 +15,9 @@ scene:
   target_horizons_h: [24]
 
 temporal_policy:
-  # LANDFIRE releases lag their landscape-condition year; "condition_date" admits a
-  # pre-fire vintage released later (flagged released_after_as_of). Use "release_date"
-  # for strictly operational experiments.
-  versioned_static_rule: condition_date
+  # release_date (strict/operational): LF2016 was released 07/2020, before this 2021 fire.
+  # Use condition_date for retrospective studies that accept later-released pre-fire vintages.
+  versioned_static_rule: release_date
 
 layers:
   - name: optical
@@ -49,10 +47,11 @@ layers:
   - name: canopy                  # continuous CC/CH/CBH/CBD -> layer "canopy"; FBFM40 -> layer "fbfm40"
     provider: landfire_lfps
     params:
-      version: LF2020             # condition year 2020: pre-fire for a 2021 fire
+      # LFPS offers LF2016 and LF2022+. LF2022 already contains the 2021 Caldor scar, so for
+      # 2021 fires LF2016 (disturbances through 2016, released 07/2020, cited in landfire.py)
+      # is the only leak-free version; nifc_fire_history covers 2017-2020 burns.
+      version: LF2016
       layers: {fbfm40: FBFM40, canopy_cover: CC, canopy_height: CH, canopy_base_height: CBH, canopy_bulk_density: CBD}
-      # release_date: "YYYY-MM-DDT00:00:00Z"   # REQUIRED: LANDFIRE publishes no official
-      #   release dates; declare the date you can document. Until set, layer is recorded MISSING.
 
   - name: weather_daily
     provider: gridmet

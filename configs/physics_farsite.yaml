@@ -1,0 +1,36 @@
+# Parameters for `python -m wildfire.modeling predict --model external_physics --model-config <this>`.
+#
+# Runs the command-line FARSITE fire-growth simulator (built by simulators/farsite/install.sh)
+# via the standalone wrapper simulators/farsite/run.py. The wrapper reads {bundle}/bundle.json,
+# writes FARSITE inputs (LCP landscape, ASCII inputs file with inline fuel-moisture + an
+# area-mean RAWS stream, polygon ignition shapefile), runs TestFARSITE, and writes {output}
+# = arrival_time_h.tif (hours after as_of; NaN = not reached) on the exact bundle grid, plus
+# farsite_assumptions.json next to the bundle. See simulators/farsite/README.md.
+#
+# The wrapper is run with the main .venv python (it needs only numpy/rasterio/pyproj and does
+# NOT import the wildfire package). The FARSITE binary itself is the separately built C++
+# executable at simulators/farsite/build/TestFARSITE (override with $WILDFIRE_FARSITE_BIN).
+# `command` paths are resolved relative to THIS file's directory by the CLI, hence the `../`.
+name: farsite
+version: "mbedward-4537d60"
+command:
+  - ../.venv/bin/python        # paths resolve relative to this file (configs/)
+  - ../simulators/farsite/run.py
+  - "{bundle}"
+  - "{output}"
+output: arrival_time_h
+timeout_s: 3600
+workdir: ../data/physics_runs   # keep bundles + FARSITE logs/intermediates (repo-root data/)
+inputs_map:
+  fuel_model: {layer: fbfm40, band: fbfm40}
+  fuel_model_system: scott_burgan_40
+  ignition: {layer: active_fire, band: active_fire}
+  weather_layer: weather        # HRRR forecast issued <= as_of; FARSITE RAWS driven by the
+                                # area-mean of the per-lead t2m/rh2m/wind/apcp bands
+  canopy:                       # crown fuels -> LCP canopy themes (CrownFuels present)
+    - {layer: canopy, band: canopy_cover}
+    - {layer: canopy, band: canopy_height}
+    - {layer: canopy, band: canopy_base_height}
+    - {layer: canopy, band: canopy_bulk_density}
+  moisture:                     # gridMET 100-h dead fuel moisture -> FARSITE 100-h value
+    - {layer: weather_daily, band: fm100_dminus1}

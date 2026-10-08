@@ -1,0 +1,25 @@
+# ELMFIRE physics model for:
+#   python -m wildfire.modeling predict --model external_physics --model-config configs/physics_elmfire.yaml
+#
+# Build the simulator first: simulators/elmfire/install.sh
+# The wrapper runs under the main .venv but does not import the wildfire package.
+# `command` paths are resolved relative to this file's directory by the CLI.
+name: elmfire
+version: "1.1"
+# Paths are resolved against this file's directory (configs/), hence the ../ prefix.
+command: ["../.venv/bin/python", "../simulators/elmfire/run.py", "{bundle}", "{output}"]
+output: arrival_time_h
+timeout_s: 3600
+workdir: ../data/physics_runs     # keep bundles + ELMFIRE inputs/logs for inspection
+inputs_map:
+  fuel_model: {layer: fbfm40, band: fbfm40}
+  fuel_model_system: scott_burgan_40
+  ignition: {layer: active_fire, band: active_fire}
+  weather_layer: weather          # HRRR forecast (ws/wd/t2m/rh2m per lead) issued <= as_of
+  canopy:
+    - {layer: canopy, band: canopy_cover}
+    - {layer: canopy, band: canopy_height}
+    - {layer: canopy, band: canopy_base_height}
+    - {layer: canopy, band: canopy_bulk_density}
+  moisture:
+    - {layer: weather_daily, band: fm100_dminus1}   # gridMET 100-h dead fuel moisture

@@ -1,0 +1,15 @@
+# TrainConfig for `python -m wildfire.modeling train` (see src/wildfire/modeling/learned/train.py).
+# Reference baseline only. Report results on held-out splits, never on training scenes.
+architecture: unet          # or pixel_logistic (per-pixel logistic regression, no spatial context)
+horizon_h: 24
+epochs: 20
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2      # validation FIRES carved from training fires
+seed: 0
+device: cpu                 # cpu = reproducible; mps/cuda faster but not bitwise reproducible

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -18,6 +19,35 @@ from wildfire.modeling.registry import MODELS, create_model
 from wildfire.modeling.tensors import TensorSpec, fit_normalization, stack_inputs
 
 log = logging.getLogger(__name__)
+
+
+PATH_KEYS = ("workdir", "run_dir")
+
+
+def resolve_config_paths(params: dict[str, object], base: Path) -> dict[str, object]:
+    """Resolve relative paths in a model-config against the config file's directory.
+
+    Applies to ``workdir``/``run_dir`` and to ``command`` entries that contain a path
+    separator (bare executables such as ``mpirun`` and ``{placeholders}`` are left alone),
+    so a config works regardless of the current directory (same rule as ingest configs).
+    """
+    out = dict(params)
+    for key in PATH_KEYS:
+        v = out.get(key)
+        if isinstance(v, str) and not Path(v).is_absolute():
+            out[key] = os.path.normpath(base / v)
+    cmd = out.get("command")
+    if isinstance(cmd, list):
+        out["command"] = [
+            os.path.normpath(base / a)  # normpath, not resolve(): keep venv symlinks
+            if isinstance(a, str)
+            and "/" in a
+            and not a.startswith(("/", "{"))
+            and not Path(a).is_absolute()
+            else a
+            for a in cmd
+        ]
+    return out
 
 
 def _fit_normalization(args: argparse.Namespace) -> int:
@@ -58,8 +88,28 @@ def main(argv: list[str] | None = None) -> int:
     pn.add_argument("--split", required=True, type=Path, help="split JSON from `evaluation split`")
     pn.add_argument("--tensor-spec", required=True, type=Path)
     pn.add_argument("--out", required=True, type=Path)
+    pt = sub.add_parser("train", help="train a reference learned model on a split (needs [learn])")
+    pt.add_argument("--index", required=True, type=Path)
+    pt.add_argument("--split", required=True, type=Path)
+    pt.add_argument("--tensor-spec", required=True, type=Path)
+    pt.add_argument("--config", required=True, type=Path, help="TrainConfig YAML")
+    pt.add_argument("--out", required=True, type=Path, help="run directory")
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
+
+    if args.command == "train":
+        from wildfire.modeling.learned.train import TrainConfig, train
+
+        run = train(
+            args.index,
+            DataPaths.from_env(args.data_dir).root,
+            args.split,
+            TensorSpec.model_validate(yaml.safe_load(args.tensor_spec.read_text())),
+            TrainConfig.model_validate(yaml.safe_load(args.config.read_text())),
+            args.out,
+        )
+        print(run)
+        return 0
 
     if args.command == "fit-normalization":
         return _fit_normalization(args)
@@ -70,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         loaded = yaml.safe_load(args.model_config.read_text())
         if not isinstance(loaded, dict):
             parser.error("--model-config must contain a mapping")
-        params.update(loaded)
+        params.update(resolve_config_paths(loaded, args.model_config.resolve().parent))
     if args.buffer_m is not None:
         params["buffer_m"] = args.buffer_m
     model = create_model(args.model, **params)

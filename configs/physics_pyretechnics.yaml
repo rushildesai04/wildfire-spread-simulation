@@ -1,0 +1,35 @@
+# pyretechnics external-physics model config.
+#
+# Run with:
+#   python -m wildfire.modeling predict --model external_physics \
+#       --model-config configs/physics_pyretechnics.yaml \
+#       --scene <scene_dir> --horizon-h 24
+#
+# The simulator runs in its own Python 3.11 environment (see simulators/pyretechnics/
+# install.sh); the command below points the adapter at that env's python and the wrapper.
+# The wrapper reads {bundle}/bundle.json and writes {output} = arrival_time_h.tif
+# (hours after as_of; NaN = not reached) on the bundle grid.
+name: pyretechnics
+version: "2026.8.10"
+command:
+  - ../simulators/pyretechnics/env/bin/python   # paths resolve relative to this file
+  - ../simulators/pyretechnics/run.py
+  - "{bundle}"
+  - "{output}"
+output: arrival_time_h
+timeout_s: 3600
+workdir: ../data/physics_runs        # keep bundles + simulator logs + assumptions sidecar
+
+inputs_map:
+  fuel_model: {layer: fbfm40, band: fbfm40}
+  fuel_model_system: scott_burgan_40
+  ignition: {layer: active_fire, band: active_fire}
+  weather_layer: weather          # HRRR forecast issued <= as_of (bands per fNN lead)
+  canopy:
+    - {layer: canopy, band: canopy_cover}
+    - {layer: canopy, band: canopy_height}
+    - {layer: canopy, band: canopy_base_height}
+    - {layer: canopy, band: canopy_bulk_density}
+  moisture:
+    - {layer: weather_daily, band: fm100_dminus1}   # drives dead 100-h moisture
+    - {layer: weather_daily, band: fm1000_dminus1}  # recorded only; pyretechnics has no 1000-h input

@@ -15,10 +15,10 @@ Every provider sets `TemporalInfo` for its layers and drops data not admissible 
 | `copernicus_dem_earthsearch` | terrain | Copernicus DEM GLO-30 | none | 30 m | static invariant |
 | `usgs_3dep_planetary` | terrain (US) | USGS 3DEP seamless DTM | none | 10 m or 30 m | static invariant |
 | `landfire_lfps` | fuels, canopy, vegetation | LANDFIRE (LFPS API) | **LANDFIRE_EMAIL** | 30 m | static versioned (condition vs release date) |
-| `hrrr_aws` | weather forecast | HRRR v4 CONUS surface | none | 3 km, hourly | forecast, issued ≤ as_of |
+| `hrrr_aws` | weather forecast + soil moisture | HRRR v4 CONUS (wrfsfc, wrfprs) | none | 3 km, hourly | forecast, issued ≤ as_of |
 | `gridmet` | daily weather + dead fuel moisture | gridMET | none | ~4 km, daily | observation, day = 07Z-07Z, +24 h latency |
 | `goes_fdc` | geostationary thermal fire | GOES-16/17/18 ABI FDC (CONUS) | none | 2 km nadir, 5 min | observation, reported creation time |
-| `firms` | polar-orbiting active fire, labels | NASA FIRMS VIIRS 375 m | **FIRMS_MAP_KEY** (API mode) | 375 m, several passes/day | observation, +3 h latency; targets after as_of |
+| `firms` | polar-orbiting active fire, labels | NASA FIRMS VIIRS 375 m, MODIS 1 km | **FIRMS_MAP_KEY** (API mode) | 375 m / 1 km, several passes/day | observation, +3 h latency; targets after as_of |
 | `nifc_fire_history` | disturbance history | NIFC Interagency Fire Perimeter History | none | vector → grid | prior fire years only, +90 d latency |
 | `local_raster` | anything | user GeoTIFF | n/a | as file | declared by researcher |
 
@@ -72,9 +72,13 @@ incident catalogue (no auth).
 - **Products:**
   - categorical, each its own layer: FBFM40 (Scott & Burgan 40), FBFM13, EVT;
   - continuous canopy metrics in one layer: CC (%), CH (m; stored as m × 10), CBH (m; m × 10, [VERIFY] scale not directly observed), CBD (kg m-3; stored × 100).
+- **Versions on LFPS (2026-10-08):** LF2016 and LF2022–LF2025 (LF2020 is retired). For a 2021 fire, LF2022 already contains the fire's own scar, so **LF2016 is the only leak-free version**. Its 2017–2020 disturbance gap is partly covered by `nifc_fire_history`.
 - **Time:**
   - `STATIC_VERSIONED`; the condition period is the version's calendar year, which is conservative (LF2024/LF2025 cover disturbances only through 30 Sep).
-  - LANDFIRE publishes no official release dates (IFTDSS lists disturbance coverage only), so `release_date` must be declared in config and is recorded as `availability_basis: declared`.
+  - LF2016's release date is *reported*: full-CONUS fuel release 07/2020 (LF2016 Remap closeout report, Appendix 3), recorded as 2020-07-31.
+  - The same report says LF2016 fuels were adjusted to be "2019 or 2020 capable" in areas disturbed 2009–2016 (flag `lf2016_fuels_2019_2020_capable`).
+  - Other versions have no published release date and need `release_date` declared in config.
+  - CBH units `Meters * 10` were confirmed in LANDFIRE's own `.aux.xml`.
   - Use `temporal_policy.versioned_static_rule: condition_date` for retrospective studies (pre-fire vintage released later; flagged), or `release_date` for operational realism.
 - **Leakage:** never use a version whose condition period includes the fire. Its fuels already encode the burn scar.
 
@@ -87,6 +91,7 @@ incident catalogue (no auth).
   - derived wind speed and direction;
   - 2 m temperature (K; GDAL unit normalisation disabled) and relative humidity (%);
   - gust (m s-1) and hourly precipitation (kg m-2).
+- **Soil moisture (added 2026-10-08):** volumetric `SOILW_0CM`, `SOILW_10CM`, `SOILW_30CM` (m3 m-3) from the `wrfprs` product and `MSTAV` (moisture availability, %) from `wrfsfc`. These are RUC land-surface-model state, *not* observations. Over Caldor on 2021-08-29 the surface layer read 0.05 m3 m-3. This keyless route replaces SMAP, which needs an Earthdata login.
 - **Limitations:** 3 km source; forecast skill varies with lead.
 
 ### gridMET: `gridmet`
@@ -108,7 +113,11 @@ incident catalogue (no auth).
 
 ### FIRMS VIIRS: `firms`
 - **Access:** Area API `/api/area/csv/{MAP_KEY}/{SOURCE}/{w,s,e,n}/{1..5}/{DATE}`, or `local_csv` mode. 5000 transactions per 10 min.
-- **Live status:** the API path has not been exercised live (no key available yet). Parsing, request building and key redaction are tested offline.
+- **Live status:** verified live 2026-10-08 for VIIRS_SNPP_SP and MODIS_SP.
+- **MODIS (MODIS_NRT, MODIS_SP):**
+  - confidence 0–100 % mapped to low/nominal/high at 30 % and 80 % (MODIS C6/C6.1 Active Fire User Guide v1.0, Giglio et al. 2021);
+  - 1 km pixels (flag `modis_1km_footprints`);
+  - the sensor is detected from the CSV header, and a VIIRS/MODIS mismatch is rejected so confidence semantics never mix.
 - **Time rules:**
   - inputs: detections with `t + 3 h ≤ as_of`;
   - targets: detections with `as_of < t ≤ as_of + h`.
@@ -139,7 +148,6 @@ Any GeoTIFF with declared value kind, units and temporal info. A declared time t
 
 | Candidate | Status / reason |
 |---|---|
-| SMAP soil moisture (SPL4SMGP) | Needs Earthdata login and subsetting (Harmony); 9 km. Deferred until a key exists and access can be verified live. |
-| Live fuel moisture | No public gridded product identified yet; gridMET fm100/fm1000 cover *dead* fuel moisture. |
+| SMAP soil moisture (SPL4SMGP) | Needs an Earthdata login (not provided). Soil moisture now comes keylessly from HRRR `SOILW`/`MSTAV`. |
+| Live fuel moisture | No keyless gridded product with verifiable access found. Candidates (SAR-derived LFMC maps, Rao et al. 2020) are distributed via Google Earth Engine, which needs authentication. Simulators use documented live-moisture scenarios instead; gridMET fm100/fm1000 give *dead* fuel moisture. |
 | Daily fire progression perimeters | Public WFIGS layers hold final perimeters only. FIRMS/GOES detections are the progression signal. |
-| MODIS active fire | Different confidence semantics and 1 km footprints; needs its own parser. |

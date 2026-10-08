@@ -168,3 +168,30 @@ def test_day_chunking_respects_api_limit(data_paths: DataPaths) -> None:
         - (spec.as_of - timedelta(hours=48)).date().toordinal()
         + 1
     )
+
+
+MODIS_HEADER = (
+    "latitude,longitude,brightness,scan,track,acq_date,acq_time,satellite,instrument,"
+    "confidence,version,bright_t31,frp,daynight"
+)
+
+
+@pytest.mark.parametrize(
+    ("conf", "rank"), [("0", 0), ("29", 0), ("30", 1), ("79", 1), ("80", 2), ("100", 2)]
+)
+def test_modis_confidence_thresholds_from_user_guide(conf: str, rank: int) -> None:
+    row = f"\n38.7,-120.1,330.1,1.2,1.1,2021-08-26,0942,T,MODIS,{conf},6.1NRT,290,20.0,D\n"
+    (d,) = parse_firms_csv(MODIS_HEADER + row, "modis")
+    assert d.confidence == rank and d.scan_km == 1.2
+
+
+def test_sensor_mismatch_and_bad_modis_confidence_rejected() -> None:
+    modis = (
+        MODIS_HEADER + "\n38.7,-120.1,330.1,1.2,1.1,2021-08-26,0942,T,MODIS,55,6.1NRT,290,20.0,D\n"
+    )
+    with pytest.raises(FirmsFormatError, match="expected viirs"):
+        parse_firms_csv(modis, "viirs")
+    with pytest.raises(FirmsFormatError, match="MODIS confidence"):
+        parse_firms_csv(modis.replace(",55,", ",n,"), "modis")
+    with pytest.raises(FirmsFormatError, match="MODIS confidence"):
+        parse_firms_csv(modis.replace(",55,", ",101,"), "modis")

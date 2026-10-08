@@ -22,6 +22,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Learned models (U-Net / pixel-logistic baselines). Kept optional: ingestion and
+# evaluation do not need PyTorch.
+learn = [
+    "torch>=2.4,<3",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
@@ -39,9 +44,10 @@ packages = ["src/wildfire"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers -m 'not live'"
+addopts = "-ra --strict-markers -m 'not live and not simulator'"
 markers = [
     "live: requires network access to external data providers (deselected by default; run with `pytest -m live`)",
+    "simulator: requires a locally installed fire simulator (see simulators/*/install.sh; run with `pytest -m simulator`)",
 ]
 filterwarnings = ["error::rasterio.errors.NotGeoreferencedWarning"]
 

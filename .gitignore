@@ -41,5 +41,10 @@ data/*
 .idea/
 .vscode/
 
+# Locally built/installed fire simulators (see simulators/*/install.sh)
+simulators/*/build/
+simulators/*/env/
+simulators/*/src/
+
 # Agent working state
 .claude/work/

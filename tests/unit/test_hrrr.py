@@ -399,3 +399,20 @@ def test_grib2_section_flag_parser_sanity() -> None:
     assert body[4] == 3
     assert struct.unpack_from(">H", body, 12)[0] == 30
     assert bool(body[46] & 0x08) is True
+
+
+def test_soil_moisture_keys_route_to_correct_product_and_level() -> None:
+    from wildfire.data.providers.hrrr import HrrrLead, find_message, parse_idx, var_source
+
+    assert var_source("SOILW_10CM") == ("SOILW", "wrfprs")
+    assert var_source("TMP") == ("TMP", "wrfsfc")
+    lead = HrrrLead(cycle=datetime(2021, 8, 28, 21, tzinfo=UTC), cycle_lead_h=3, offset_h=0)
+    assert lead.url_for("wrfprs").endswith("hrrr.20210828/conus/hrrr.t21z.wrfprsf03.grib2")
+    assert lead.file_url.endswith("hrrr.t21z.wrfsfcf03.grib2")
+    idx = (
+        "1:0:d=2021082821:SOILW:0-0 m below ground:3 hour fcst:\n"
+        "2:100:d=2021082821:SOILW:0.1-0.1 m below ground:3 hour fcst:\n"
+        "3:250:d=2021082821:SOILW:0.3-0.3 m below ground:3 hour fcst:\n"
+    )
+    e = find_message(parse_idx(idx), "SOILW_10CM", 3)
+    assert (e.offset, e.end) == (100, 249)
