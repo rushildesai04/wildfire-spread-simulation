@@ -1,7 +1,7 @@
 # Next steps: proposal gap analysis
 
-Written 2026-10-14 against commit `9a41a74`. Source of scope: `Wildfire_Multimodal_Computer_Vision_Project_Proposal_v3.pdf`
-(kept outside the repo, in the parent course folder).
+Written 2026-10-14 against commit `9a41a74`. Source of scope:
+[`Wildfire_Multimodal_Computer_Vision_Project_Proposal_v3.pdf`](Wildfire_Multimodal_Computer_Vision_Project_Proposal_v3.pdf).
 
 ## Scope recap (from the proposal)
 
