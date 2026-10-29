@@ -29,7 +29,9 @@ BUILD="$HERE/build"
 FC="${ELMFIRE_FCOMPL_MPI_GNU:-mpifort}"
 PRECOMPILER_FLAGS="-D_SMOKE -D_WUI -D_UMDSPOTTING -D_SUPPRESSION"
 # Matches Makefile_elmfire gnu_mpi_linux, minus the Intel-only `-unroll`.
-FFLAGS="-O3 -frecord-marker=4 -ffree-line-length-none -cpp -march=native -ffpe-summary=none"
+# ELMFIRE_MARCH: -march target. "native" tunes for the build host, so on a cluster build on
+# the same node type that runs the simulator (or set e.g. ELMFIRE_MARCH=x86-64-v3).
+FFLAGS="-O3 -frecord-marker=4 -ffree-line-length-none -cpp -march=${ELMFIRE_MARCH:-native} -ffpe-summary=none"
 
 # ELMFIRE_OBJECTS order from build/linux/make_gnu.sh (modules before users).
 OBJECTS=(

@@ -1,0 +1,18 @@
+# Cluster-specific settings for scripts/hpc. Copy to scripts/hpc/site.sh (git-ignored),
+# edit, and `source scripts/hpc/site.sh` in the login shell before any `sbatch`.
+#
+# sbatch reads SBATCH_* input environment variables as defaults for the matching options,
+# so the job scripts stay cluster-neutral.
+
+# Slurm account (NYU Torch requires one; list yours with `sacctmgr show assoc user=$USER`).
+export SBATCH_ACCOUNT=""
+# Leave empty to use the cluster default partition; GPU jobs request a GPU with --gres.
+# export SBATCH_PARTITION=""
+
+# Environment modules loaded by every job (find names with `module avail gcc openmpi`).
+# Needed for building and running ELMFIRE (mpifort + MPI runtime) and FARSITE (g++, make).
+export HPC_MODULES=""
+
+# Large caches go to scratch, not $HOME.
+export UV_CACHE_DIR="${SCRATCH:-/scratch/$USER}/.cache/uv"
+export HF_HOME="${SCRATCH:-/scratch/$USER}/.cache/huggingface"

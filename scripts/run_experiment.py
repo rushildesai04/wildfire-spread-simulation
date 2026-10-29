@@ -3,7 +3,8 @@
     python scripts/run_experiment.py --steps all          # or e.g. --steps train evaluate report
 
 Steps
-  merge     data/logs/part*.yaml datasets -> data/datasets/ca_all/index.jsonl
+  merge     ca_part* datasets (scripts/hpc/make_parts.py) and/or ca_20XX datasets
+            (configs/experiment_ca_20XX.yaml) -> data/datasets/ca_all/index.jsonl
   split     held-out FIRE (30 % of fires, seed 0) and held-out YEAR (train 2020 -> test 2021);
             both with a 20 km / 365 d buffer removing training scenes near any test scene
   predict   persistence, persistence_buf480m, pyretechnics on ALL scenes (pyretechnics also
@@ -67,7 +68,10 @@ def _eval_cli(argv: list[str]) -> None:
 def step_merge() -> None:
     from wildfire.core.dataset import append_entries, read_index
 
-    parts = sorted((DATA / "datasets").glob("ca_part*/index.jsonl"))
+    datasets = DATA / "datasets"
+    parts = sorted([*datasets.glob("ca_part*/index.jsonl"), *datasets.glob("ca_20??/index.jsonl")])
+    if not parts:
+        raise SystemExit(f"no ca_part*/ or ca_20??/ datasets under {datasets}")
     entries = [e for p in parts for e in read_index(p, only_ok=False)]
     latest = {e.scene_id: e for e in entries}
     INDEX.parent.mkdir(parents=True, exist_ok=True)
@@ -259,6 +263,7 @@ def main() -> int:
     from wildfire.logging_setup import configure_logging
 
     configure_logging(False)
+    (DATA / "logs").mkdir(parents=True, exist_ok=True)
     for name in STEPS if "all" in args.steps else args.steps:
         log.info("=== step %s ===", name)
         STEPS[name]()
