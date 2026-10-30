@@ -6,7 +6,8 @@
 
 # Slurm account (NYU Torch requires one; list yours with `sacctmgr show assoc user=$USER`).
 export SBATCH_ACCOUNT=""
-# Leave empty to use the cluster default partition; GPU jobs request a GPU with --gres.
+# Required on the NYU cloud-burst cluster (CPU, e.g. n2c48m24); pass the GPU partition
+# (e.g. g2-standard-12) on the command line for train.sbatch.
 # export SBATCH_PARTITION=""
 
 # Environment modules loaded by every job (find names with `module avail gcc openmpi`).
