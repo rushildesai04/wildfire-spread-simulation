@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wildfire Spread Benchmark</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<link href="style.css" rel="stylesheet">
+</head>
+<body>
+<div id="map"></div>
+<canvas id="wind"></canvas>
+
+<div id="loader"><div class="ember"></div><p>Loading benchmark…</p></div>
+
+<aside id="left" class="panel">
+  <header class="brand">
+    <div class="logo">🔥</div>
+    <div>
+      <h1>Wildfire Spread Benchmark</h1>
+      <p class="sub">24 h spread forecasts vs. observed VIIRS detections</p>
+    </div>
+  </header>
+  <div class="seg mode" id="mode-seg" role="tablist">
+    <button data-mode="bench" class="on">Benchmark</button>
+    <button data-mode="sim">🔥 Live simulation · ours</button>
+  </div>
+  <div class="seg" id="split-seg" role="tablist">
+    <button data-split="fire" class="on">Held-out fire</button>
+    <button data-split="year">Held-out year</button>
+  </div>
+  <p class="split-note" id="split-note"></p>
+  <h2>Test fires</h2>
+  <ul id="fires"></ul>
+</aside>
+
+<aside id="right" class="panel">
+  <div class="tabs" role="tablist">
+    <button data-tab="board" class="on">Leaderboard</button>
+    <button data-tab="sim">Simulate</button>
+    <button data-tab="scene">Scene</button>
+    <button data-tab="layers">Layers</button>
+  </div>
+  <section id="tab-board" class="tab on">
+    <div class="seg small" id="metric-seg">
+      <button data-metric="new_iou" class="on">New-burn IoU</button>
+      <button data-metric="far_iou">Far-front IoU</button>
+      <button data-metric="iou">IoU</button>
+    </div>
+    <p class="hint" id="metric-hint"></p>
+    <div id="board"></div>
+    <p class="foot">Mean over test fires · whiskers: 95 % fire-bootstrap CI · dashed: <span id="ref-name"></span></p>
+  </section>
+  <section id="tab-sim" class="tab">
+    <div class="sim-top">
+      <div>
+        <div id="sim-clock">T+00:00</div>
+        <div id="sim-area">–</div>
+        <div id="sim-horizon" title="Trained and evaluated for 24 h; later times are extrapolation">validated horizon 24 h</div>
+      </div>
+      <div class="compass big" id="sim-compass"><i></i><small id="sim-wind">–</small></div>
+    </div>
+    <div class="sim-buttons">
+      <button id="sim-run" class="primary">▶ Run</button>
+      <button id="sim-reset" title="Start again from the fire at as-of">⟲ From as-of fire</button>
+      <button id="sim-clear" title="Empty map; click to ignite">✕ Clear</button>
+    </div>
+    <p class="hint" id="sim-status">Click anywhere in the scene box to ignite. The observed next-24 h outline (cyan) shows what actually burned.</p>
+    <h3>Simulation speed</h3>
+    <div class="toggle"><input id="sim-speed" type="range" min="0.5" max="12" step="0.5" value="3"><span id="sim-speed-v">3 h/s</span></div>
+    <h3>Wind</h3>
+    <div class="seg small" id="wind-seg">
+      <button data-wind="forecast" class="on">HRRR forecast</button>
+      <button data-wind="manual">Manual</button>
+    </div>
+    <div id="manual-wind" class="off">
+      <div class="toggle"><label>Speed</label><input id="wind-speed" type="range" min="0" max="25" step="0.5" value="6"><span id="wind-speed-v">6 m/s</span></div>
+      <div class="toggle"><label>From</label><input id="wind-from" type="range" min="0" max="359" step="1" value="225"><span id="wind-from-v">225°</span></div>
+    </div>
+    <h3>What-if</h3>
+    <div class="toggle"><label>Rate of spread</label><input id="ros-mult" type="range" min="-2" max="2" step="0.1" value="0"><span id="ros-mult-v">×1.00</span></div>
+    <h3>Our model</h3>
+    <div id="ours-card"></div>
+  </section>
+  <section id="tab-scene" class="tab">
+    <div id="scene-head"></div>
+    <div id="scene-table"></div>
+  </section>
+  <section id="tab-layers" class="tab">
+    <h3>Basemap</h3>
+    <div class="seg small" id="base-seg">
+      <button data-base="dark" class="on">Dark</button>
+      <button data-base="sat">Satellite</button>
+      <button data-base="topo">Topo</button>
+    </div>
+    <h3>Scene layers</h3>
+    <div id="layer-toggles"></div>
+    <h3>Legend</h3>
+    <div class="legend">
+      <div><i class="sw cur"></i>Fire perimeter at as-of (input)</div>
+      <div><i class="sw obs"></i>Observed next 24 h (outline)</div>
+      <div><i class="sw sim"></i>Live simulation: front → embers → burnt</div>
+      <div><i class="sw tp"></i>Hit (TP)</div>
+      <div><i class="sw fp"></i>False alarm (FP)</div>
+      <div><i class="sw fn"></i>Missed (FN)</div>
+      <div class="ramp"><span>p = 0</span><i></i><span>1</span></div>
+      <div><i class="sw thr"></i>Model decision contour</div>
+    </div>
+  </section>
+</aside>
+
+<div id="models" class="panel"></div>
+
+<footer id="timeline" class="panel">
+  <button id="play" title="Play / pause (space)" aria-label="Play">▶</button>
+  <div class="tl-main">
+    <div class="tl-top">
+      <span id="tl-date">—</span>
+      <span id="tl-meta"></span>
+    </div>
+    <div id="ticks"></div>
+  </div>
+  <div class="viewmode seg small" id="view-seg">
+    <button data-view="prob" class="on">Forecast</button>
+    <button data-view="err">Errors</button>
+    <button data-view="off">Off</button>
+  </div>
+</footer>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="sim.js"></script>
+<script src="gl-field.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

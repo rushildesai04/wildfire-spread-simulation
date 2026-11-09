@@ -11,7 +11,8 @@
 #
 # Requirements on PATH / known locations:
 #   - uv            (https://docs.astral.sh/uv/)  -- fast, reproducible installer
-#   - Python 3.11   at PYRETECHNICS_PYTHON or the default Homebrew/python.org location
+#   - Python 3.11   at PYRETECHNICS_PYTHON or the default python.org location; otherwise
+#                   (e.g. Linux HPC) uv downloads a managed Python 3.11
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,13 +24,20 @@ NUMPY_SPEC="numpy~=1.26"      # resolves to 1.26.4
 RASTERIO_SPEC="rasterio~=1.4.3"  # resolves to 1.4.x
 SCIPY_SPEC="scipy~=1.12"     # pyretechnics runtime dependency
 
-PYTHON311="${PYRETECHNICS_PYTHON:-/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11}"
+MACOS_PYTHON311="/Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11"
+if [ -n "${PYRETECHNICS_PYTHON:-}" ]; then
+    PYTHON311="${PYRETECHNICS_PYTHON}"
+elif [ -x "${MACOS_PYTHON311}" ]; then
+    PYTHON311="${MACOS_PYTHON311}"
+else
+    PYTHON311="3.11"  # uv version request: uses or downloads a uv-managed CPython 3.11
+fi
 
 if ! command -v uv >/dev/null 2>&1; then
     echo "error: 'uv' is required but not found on PATH (see https://docs.astral.sh/uv/)" >&2
     exit 1
 fi
-if [ ! -x "${PYTHON311}" ]; then
+if [ "${PYTHON311}" != "3.11" ] && [ ! -x "${PYTHON311}" ]; then
     echo "error: Python 3.11 not found at ${PYTHON311}" >&2
     echo "       set PYRETECHNICS_PYTHON to a python3.11 executable and re-run" >&2
     exit 1

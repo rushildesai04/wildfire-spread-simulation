@@ -3,13 +3,16 @@
     python scripts/run_experiment.py --steps all          # or e.g. --steps train evaluate report
 
 Steps
-  merge     data/logs/part*.yaml datasets -> data/datasets/ca_all/index.jsonl
+  merge     ca_part* datasets (scripts/hpc/make_parts.py) and/or ca_20XX datasets
+            (configs/experiment_ca_20XX.yaml) -> data/datasets/ca_all/index.jsonl
   split     held-out FIRE (30 % of fires, seed 0) and held-out YEAR (train 2020 -> test 2021);
-            both with a 20 km / 365 d buffer removing training scenes near any test scene
+            both with a 20 km spatial buffer removing training scenes near any test scene
   predict   persistence, persistence_buf480m, pyretechnics on ALL scenes (pyretechnics also
             feeds the hybrid); elmfire and farsite on the TEST scenes of both splits
   features  frozen Prithvi-EO tokens for every scene
   train     per split: pixel_logistic, unet, unet_optical, unet_prithvi, hybrid
+  spread    per split: fit buffer_tuned, wind_buffer, front_logistic(_phys) on train fires,
+            predict the test scenes
   evaluate  every model on the TEST scenes of each split (shared evaluation domain)
   report    fire-bootstrap CIs, paired differences, regime breakdowns -> docs/RESULTS.md
 
@@ -39,6 +42,30 @@ LEARNED = {
     "hybrid": ("train_hybrid", "tensor_engineered"),
 }
 BASELINES = ["persistence", "persistence_buf480m"]
+SPREAD = {
+    # name: fit-spread args (modeling/spread; fitted on each split's TRAIN fires only)
+    "buffer_tuned": ["--kind", "buffer"],
+    "wind_buffer": ["--kind", "wind_buffer"],
+    "front_logistic": ["--kind", "logistic"],
+    "front_logistic_phys": ["--kind", "logistic", "--physics-model", "pyretechnics"],
+    # OURS: learned spread cellular automaton (modeling/spread/ca.py); device via
+    # WILDFIRE_CA_DEVICE (default: mps/cuda when available; cpu is bitwise reproducible)
+    "ours_ca": ["--kind", "ca"],
+}
+
+
+def _ca_device() -> str:
+    import os
+
+    if os.environ.get("WILDFIRE_CA_DEVICE"):
+        return os.environ["WILDFIRE_CA_DEVICE"]
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
 PHYSICS = ["pyretechnics", "elmfire", "farsite"]
 log = logging.getLogger("experiment")
 
@@ -67,7 +94,10 @@ def _eval_cli(argv: list[str]) -> None:
 def step_merge() -> None:
     from wildfire.core.dataset import append_entries, read_index
 
-    parts = sorted((DATA / "datasets").glob("ca_part*/index.jsonl"))
+    datasets = DATA / "datasets"
+    parts = sorted([*datasets.glob("ca_part*/index.jsonl"), *datasets.glob("ca_20??/index.jsonl")])
+    if not parts:
+        raise SystemExit(f"no ca_part*/ or ca_20??/ datasets under {datasets}")
     entries = [e for p in parts for e in read_index(p, only_ok=False)]
     latest = {e.scene_id: e for e in entries}
     INDEX.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +115,9 @@ def step_merge() -> None:
 
 def step_split() -> None:
     SPLITS["fire"].parent.mkdir(parents=True, exist_ok=True)
-    common = ["--index", str(INDEX), "--buffer-km", "20", "--buffer-days", "365"]
+    # Spatial-only buffer (2026-11-09, review F-4): a 365 d window let same-site fires one
+    # season apart (e.g. 2020-CASQF / 2021-CATIA, 0 km) stay in train; static layers leak.
+    common = ["--index", str(INDEX), "--buffer-km", "20"]
     _eval_cli(
         [
             "split",
@@ -185,8 +217,55 @@ def step_train() -> None:
             )
 
 
+def step_spread() -> None:
+    import yaml
+
+    for split, split_path in SPLITS.items():
+        test = json.loads(split_path.read_text())["test"]
+        for name, fit_args in SPREAD.items():
+            run = _run_dir(split, name)
+            if not (run / "run.json").exists():
+                log.info("fit-spread %s/%s", split, name)
+                _model_cli(
+                    [
+                        "fit-spread",
+                        "--index",
+                        str(INDEX),
+                        "--split",
+                        str(split_path),
+                        *fit_args,
+                        *(["--device", _ca_device()] if name == "ours_ca" else []),
+                        "--name",
+                        f"{name}-{split}",
+                        "--horizon-h",
+                        str(HORIZON),
+                        "--out",
+                        str(run),
+                    ]
+                )
+            cfg = DATA / "logs" / f"spread_{split}_{name}.yaml"
+            cfg.write_text(yaml.safe_dump({"run_dir": str(run)}))
+            _model_cli(
+                [
+                    "predict-index",
+                    "--index",
+                    str(INDEX),
+                    "--horizon-h",
+                    str(HORIZON),
+                    "--model",
+                    "spread",
+                    "--model-config",
+                    str(cfg),
+                    "--scenes",
+                    *test,
+                ]
+            )
+
+
 def _model_names(split: str) -> list[str]:
-    return BASELINES + PHYSICS + [f"{n}-{split}" for n in LEARNED]
+    return (
+        BASELINES + PHYSICS + [f"{n}-{split}" for n in LEARNED] + [f"{n}-{split}" for n in SPREAD]
+    )
 
 
 def step_evaluate() -> None:
@@ -247,6 +326,7 @@ STEPS = {
     "predict": step_predict,
     "features": step_features,
     "train": step_train,
+    "spread": step_spread,
     "evaluate": step_evaluate,
     "report": step_report,
 }
@@ -259,6 +339,7 @@ def main() -> int:
     from wildfire.logging_setup import configure_logging
 
     configure_logging(False)
+    (DATA / "logs").mkdir(parents=True, exist_ok=True)
     for name in STEPS if "all" in args.steps else args.steps:
         log.info("=== step %s ===", name)
         STEPS[name]()

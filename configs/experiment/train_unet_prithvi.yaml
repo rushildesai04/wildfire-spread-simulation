@@ -1,4 +1,4 @@
-# TrainConfig for the multi-fire experiment. device mps: fast, not bitwise reproducible.
+# TrainConfig for the multi-fire experiment. device auto: cuda > mps > cpu; set cpu for bitwise-reproducible final runs.
 horizon_h: 24
 epochs: 30
 patch_size: 128
@@ -10,7 +10,7 @@ unet_base: 32
 unet_depth: 3
 val_fire_fraction: 0.2
 seed: 0
-device: mps
+device: auto
 architecture: unet
 extra_features:
 - kind: prithvi_pca

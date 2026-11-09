@@ -127,6 +127,44 @@ pytest -m simulator                  # contract + spread-direction tests for eac
 Each `simulators/<name>/README.md` documents the pinned version, unit and orientation
 conventions (with source citations), and the fuel-moisture scenario used.
 
+### Our model: learned spread automaton (`ours_ca`)
+
+`src/wildfire/modeling/spread/ca.py` holds our model. It is a minimum-travel-time
+(Huygens) fire-spread model whose per-cell rate of spread is learned end to end from our
+multimodal inputs: fuels, canopy, fuel moisture, RH, ERC, burn history and Sentinel-2 NDVI/NBR.
+Directional terms (wind speed, downwind and upslope alignment) are constrained to be
+physically signed. The same model serves every scene and horizon, and the same equations
+run in numpy (benchmark), torch (training) and the browser (`web/demo/sim.js`, real time);
+`tests/integration/test_ca.py` checks that the three agree.
+
+```bash
+python -m wildfire.modeling fit-spread --index data/datasets/ca_all/index.jsonl \
+    --split data/splits/fire.json --kind ca --name ours_ca-fire --horizon-h 24 \
+    --device mps --out data/runs/fire/ours_ca      # ~4 min on Apple MPS; --device cpu is reproducible
+```
+
+### Train-fitted spread baselines and the interactive demo
+
+```bash
+# fit on each split's TRAIN fires, predict its test scenes (part of run_experiment --steps all)
+python scripts/run_experiment.py --steps spread evaluate report
+# or one model by hand
+python -m wildfire.modeling fit-spread --index data/datasets/ca_all/index.jsonl \
+    --split data/splits/fire.json --kind logistic --name front_logistic-fire --horizon-h 24 \
+    --out data/runs/fire/front_logistic          # --kind buffer | wind_buffer | logistic [--physics-model pyretechnics]
+
+# interactive map of every test fire: satellite + DEM shading, fuels, wind, current/observed
+# fire, every model's forecast and TP/FP/FN errors rendered smoothly on the GPU, timeline
+# playback, leaderboard with CIs, and a LIVE SIMULATION of our model (click to ignite,
+# change the wind, watch the front spread in real time)
+python scripts/build_demo.py --overwrite          # -> data/demo/ (git-ignored, ~tens of MB)
+python -m http.server 8765 -d data/demo           # open http://localhost:8765
+```
+
+The demo is a static page (`web/demo/`, MapLibre GL from a pinned CDN URL, no build step).
+Basemap, 3D-terrain and font tiles load from public CDNs; scene overlays are local.
+Keys: space = play/pause, ←/→ = scene, e = forecast/error view, s = live simulation.
+
 ### API keys
 
 | Variable | Needed for | Without it |
@@ -225,12 +263,17 @@ from `interfaces.py`, register runnable models in `registry.py`. `tensors.py` tu
 fixed-layout arrays with train-only normalisation; `physics/` holds the simulator bundle and
 external-process adapter. Planned subpackages (`encoders/`, `fusion/`, `heads/`, `hybrid/`)
 are created when there is code for them. `baselines.py` holds the persistence baseline.
+`spread/` holds deterministic, train-fitted spread baselines on engineered fire-relative
+features (distance to the fire, downwind/upslope alignment, fuels, moisture): an L2 logistic
+model (optionally with a physics forecast as a feature) and a wind-stretched buffer, each with
+its model-selection choice (decision threshold, radius, downwind reach) made on training fires.
 
 ## 13. Where evaluation code goes
 
 `src/wildfire/evaluation/`: `metrics.py` (IoU/Dice/precision/recall, Brier, ECE, boundary
 distances), `evaluator.py` (scene-level comparison producing `EvaluationRecord`s with regime
-`strata`), `strata.py`, `splits.py` (fire-level splits + spatiotemporal buffer), `reports.py`
+`strata`; `new_*` metrics on cells not burning at as_of, `far_*` on those > 500 m from the
+current fire), `strata.py`, `splits.py` (fire-level splits + spatial(-temporal) buffer), `reports.py`
 (aggregation by any metadata key or `strata.<name>`, pooled calibration).
 
 ## Agent use

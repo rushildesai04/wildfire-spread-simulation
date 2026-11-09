@@ -56,12 +56,11 @@ def test_bundle_and_prediction(scene: WildfireScene, tmp_path: Path) -> None:
     cur = scene.layers["active_fire"].data[0].astype(bool)
     assert (pred.values[cur] == 1).all()  # ignition burns
     assert pred.values.sum() > cur.sum()  # and it spread (50 m/h * 12 h = 600 m)
-    manifest = json.loads(
-        (tmp_path / f"{scene.spec.scene_id}__12h" / "bundle" / "bundle.json").read_text()
-    )
+    run = tmp_path / model.name / f"{scene.spec.scene_id}__12h"  # per-simulator (F-1)
+    manifest = json.loads((run / "bundle" / "bundle.json").read_text())
     assert set(manifest["inputs"]) >= {"elevation", "slope", "aspect", "fuel_model", "ignition"}
     assert manifest["weather"] is None and manifest["horizon_h"] == 12.0
-    with rasterio.open(tmp_path / f"{scene.spec.scene_id}__12h" / "bundle" / "fuel_model.tif") as f:
+    with rasterio.open(run / "bundle" / "fuel_model.tif") as f:
         assert f.dtypes[0] == "int32"  # categorical kept categorical
     (rec,) = evaluate(scene, [pred], "phys")
     assert rec.model_family.value == "physics" and rec.n_eval_pixels > 0
