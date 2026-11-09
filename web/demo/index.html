@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wildfire Spread Benchmark</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<link href="style.css" rel="stylesheet">
+</head>
+<body>
+<div id="map"></div>
+<canvas id="wind"></canvas>
+
+<div id="loader"><div class="ember"></div><p>Loading benchmark…</p></div>
+
+<aside id="left" class="panel">
+  <header class="brand">
+    <div class="logo">🔥</div>
+    <div>
+      <h1>Wildfire Spread Benchmark</h1>
+      <p class="sub">24 h spread forecasts vs. observed VIIRS detections</p>
+    </div>
+  </header>
+  <div class="seg" id="split-seg" role="tablist">
+    <button data-split="fire" class="on">Held-out fire</button>
+    <button data-split="year">Held-out year</button>
+  </div>
+  <p class="split-note" id="split-note"></p>
+  <h2>Test fires</h2>
+  <ul id="fires"></ul>
+</aside>
+
+<aside id="right" class="panel">
+  <div class="tabs" role="tablist">
+    <button data-tab="board" class="on">Leaderboard</button>
+    <button data-tab="scene">Scene</button>
+    <button data-tab="layers">Layers</button>
+  </div>
+  <section id="tab-board" class="tab on">
+    <div class="seg small" id="metric-seg">
+      <button data-metric="new_iou" class="on">New-burn IoU</button>
+      <button data-metric="far_iou">Far-front IoU</button>
+      <button data-metric="iou">IoU</button>
+    </div>
+    <p class="hint" id="metric-hint"></p>
+    <div id="board"></div>
+    <p class="foot">Mean over test fires · whiskers: 95 % fire-bootstrap CI · dashed: <span id="ref-name"></span></p>
+  </section>
+  <section id="tab-scene" class="tab">
+    <div id="scene-head"></div>
+    <div id="scene-table"></div>
+  </section>
+  <section id="tab-layers" class="tab">
+    <h3>Basemap</h3>
+    <div class="seg small" id="base-seg">
+      <button data-base="dark" class="on">Dark</button>
+      <button data-base="sat">Satellite</button>
+      <button data-base="topo">Topo</button>
+    </div>
+    <h3>Scene layers</h3>
+    <div id="layer-toggles"></div>
+    <h3>Legend</h3>
+    <div class="legend">
+      <div><i class="sw cur"></i>Burning at as-of (input)</div>
+      <div><i class="sw obs"></i>Observed next 24 h (target)</div>
+      <div><i class="sw tp"></i>Hit (TP)</div>
+      <div><i class="sw fp"></i>False alarm (FP)</div>
+      <div><i class="sw fn"></i>Missed (FN)</div>
+      <div class="ramp"><span>p = 0</span><i></i><span>1</span></div>
+    </div>
+  </section>
+</aside>
+
+<div id="models" class="panel"></div>
+
+<footer id="timeline" class="panel">
+  <button id="play" title="Play / pause (space)" aria-label="Play">▶</button>
+  <div class="tl-main">
+    <div class="tl-top">
+      <span id="tl-date">—</span>
+      <span id="tl-meta"></span>
+    </div>
+    <div id="ticks"></div>
+  </div>
+  <div class="viewmode seg small" id="view-seg">
+    <button data-view="prob" class="on">Forecast</button>
+    <button data-view="err">Errors</button>
+    <button data-view="off">Off</button>
+  </div>
+</footer>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

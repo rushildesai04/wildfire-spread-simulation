@@ -114,6 +114,29 @@ def _predict_index(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
     return 1 if failed and not done else 0
 
 
+def _fit_spread(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    from wildfire.modeling.spread.fit import fit_capsule, fit_logistic, load_fit_data, write_run
+
+    if args.physics_model and args.kind != "logistic":
+        parser.error("--physics-model applies to --kind logistic only")
+    root = DataPaths.from_env(args.data_dir).root
+    fd = load_fit_data(root, args.index, args.split, args.horizon_h)
+    if args.kind == "logistic":
+        run = fit_logistic(fd, args.name, physics_model=args.physics_model)
+    else:
+        run = fit_capsule(fd, args.name, wind=args.kind == "wind_buffer")
+    path = write_run(run, args.out)
+    log.info(
+        "%s fitted on %d scene(s), train new-IoU %.4f -> %s",
+        args.name,
+        len(run["fit_scenes"]),
+        run["train_new_iou"],
+        path,
+    )
+    print(path)
+    return 0
+
+
 def _features(args: argparse.Namespace) -> int:
     from wildfire.modeling.learned.features import compute_tokens
     from wildfire.modeling.learned.prithvi import default_weights_path, load_encoder
@@ -159,6 +182,16 @@ def main(argv: list[str] | None = None) -> int:
     pi.add_argument("--horizon-h", type=float, required=True)
     pi.add_argument("--scenes", nargs="*", help="restrict to these scene ids (default: all)")
     pi.add_argument("--overwrite", action="store_true")
+    ps = sub.add_parser(
+        "fit-spread", help="fit a spread baseline (logistic | buffer) on TRAIN scenes of a split"
+    )
+    ps.add_argument("--index", required=True, type=Path)
+    ps.add_argument("--split", required=True, type=Path)
+    ps.add_argument("--kind", required=True, choices=["logistic", "buffer", "wind_buffer"])
+    ps.add_argument("--name", required=True, help="model_name written on predictions")
+    ps.add_argument("--horizon-h", type=float, required=True)
+    ps.add_argument("--physics-model", help="logistic only: stored physics prediction to use")
+    ps.add_argument("--out", required=True, type=Path, help="run directory")
     pf = sub.add_parser(
         "features", help="precompute frozen Prithvi tokens for an index (needs [learn])"
     )
@@ -188,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "fit-normalization":
         return _fit_normalization(args)
+
+    if args.command == "fit-spread":
+        return _fit_spread(args, parser)
 
     scene = load_scene(args.scene)
     params = _model_params(args, parser)

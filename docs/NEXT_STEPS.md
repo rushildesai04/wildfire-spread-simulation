@@ -34,9 +34,14 @@ Written 2026-10-14 against commit `9a41a74`. Source of scope:
 | Breakdown by terrain, wind | Done |
 | Breakdown by vegetation type, ecosystem, region | Not done |
 | Attention maps / feature attribution | Not done |
-| Interactive map demo | Not started |
+| Interactive map demo | Done 2026-11-09: `web/demo/` + `scripts/build_demo.py` (all test fires, every model, error maps, playback) |
 | Agentic Track log | Empty template (`docs/agent_log.md`) |
 | Optional: fuel moisture from imagery, more foundation models, temporal resolution, simulator emulator | Not started |
+
+> **Update 2026-11-09:** see [REVIEW_2026-11-09.md](REVIEW_2026-11-09.md). Leakage in the
+> train/test buffer was fixed (spatial-only), a far-front metric was added, train-fitted spread
+> baselines were added (`modeling/spread`), and the demo exists. Re-prioritized next steps are
+> at the end of that file.
 
 ## Next steps (priority order)
 

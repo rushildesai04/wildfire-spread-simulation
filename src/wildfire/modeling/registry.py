@@ -44,10 +44,18 @@ def _learned(run_dir: str, name: str = "learned") -> WildfireModel:
     return LearnedSceneModel(run_dir=Path(run_dir), name=name)
 
 
+def _spread(run_dir: str, name: str | None = None) -> WildfireModel:
+    """Train-fitted spread baseline (logistic / capsule buffer) from ``fit-spread``."""
+    from wildfire.modeling.spread import load_spread_model
+
+    return load_spread_model(run_dir, name)
+
+
 MODELS: dict[str, Callable[..., WildfireModel]] = {
     "persistence": PersistenceBaseline,
     "external_physics": _external_physics,
     "learned": _learned,
+    "spread": _spread,
 }
 
 

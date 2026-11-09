@@ -127,6 +127,26 @@ pytest -m simulator                  # contract + spread-direction tests for eac
 Each `simulators/<name>/README.md` documents the pinned version, unit and orientation
 conventions (with source citations), and the fuel-moisture scenario used.
 
+### Train-fitted spread baselines and the interactive demo
+
+```bash
+# fit on each split's TRAIN fires, predict its test scenes (part of run_experiment --steps all)
+python scripts/run_experiment.py --steps spread evaluate report
+# or one model by hand
+python -m wildfire.modeling fit-spread --index data/datasets/ca_all/index.jsonl \
+    --split data/splits/fire.json --kind logistic --name front_logistic-fire --horizon-h 24 \
+    --out data/runs/fire/front_logistic          # --kind buffer | wind_buffer | logistic [--physics-model pyretechnics]
+
+# interactive map of every test fire: imagery, terrain, fuels, wind, current/observed fire,
+# each model's forecast and TP/FP/FN error map, timeline playback, leaderboard with CIs
+python scripts/build_demo.py --overwrite          # -> data/demo/ (git-ignored, ~tens of MB)
+python -m http.server 8765 -d data/demo           # open http://localhost:8765
+```
+
+The demo is a static page (`web/demo/`, MapLibre GL from a pinned CDN URL, no build step).
+Basemap, 3D-terrain and font tiles load from public CDNs; scene overlays are local.
+Keys: space = play/pause, ←/→ = scene, e = forecast/error view.
+
 ### API keys
 
 | Variable | Needed for | Without it |
@@ -225,12 +245,17 @@ from `interfaces.py`, register runnable models in `registry.py`. `tensors.py` tu
 fixed-layout arrays with train-only normalisation; `physics/` holds the simulator bundle and
 external-process adapter. Planned subpackages (`encoders/`, `fusion/`, `heads/`, `hybrid/`)
 are created when there is code for them. `baselines.py` holds the persistence baseline.
+`spread/` holds deterministic, train-fitted spread baselines on engineered fire-relative
+features (distance to the fire, downwind/upslope alignment, fuels, moisture): an L2 logistic
+model (optionally with a physics forecast as a feature) and a wind-stretched buffer, each with
+its model-selection choice (decision threshold, radius, downwind reach) made on training fires.
 
 ## 13. Where evaluation code goes
 
 `src/wildfire/evaluation/`: `metrics.py` (IoU/Dice/precision/recall, Brier, ECE, boundary
 distances), `evaluator.py` (scene-level comparison producing `EvaluationRecord`s with regime
-`strata`), `strata.py`, `splits.py` (fire-level splits + spatiotemporal buffer), `reports.py`
+`strata`; `new_*` metrics on cells not burning at as_of, `far_*` on those > 500 m from the
+current fire), `strata.py`, `splits.py` (fire-level splits + spatial(-temporal) buffer), `reports.py`
 (aggregation by any metadata key or `strata.<name>`, pooled calibration).
 
 ## Agent use

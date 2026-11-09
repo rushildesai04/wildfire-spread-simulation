@@ -14,6 +14,11 @@ first when resuming work on the cluster).
 - `scripts/run_experiment.py`: resumable experiment driver (merge, split, predict, features,
   train, evaluate, report -> `docs/RESULTS.md`).
 - `scripts/hpc/`: Slurm jobs and helpers; runbook in `scripts/hpc/README.md`.
+- `src/wildfire/modeling/spread/`: train-fitted deterministic spread baselines (engineered
+  fire-relative features, logistic, wind-stretched buffer); `fit-spread` CLI.
+- `web/demo/` + `scripts/build_demo.py`: static interactive map demo built from experiment
+  artifacts into `data/demo/` (serve with `python -m http.server -d data/demo`).
+- `docs/REVIEW_2026-11-09.md`: adversarial review findings and their status.
 - `configs/experiment/`: tensor specs and TrainConfigs used by the experiment.
 
 ## Rules
