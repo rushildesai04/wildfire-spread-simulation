@@ -160,6 +160,13 @@ def _spread_row(name: str, meta: dict[str, Any]) -> str:
     if meta["kind"] == "capsule_buffer":
         sel = f"radius {p['r0_m']:g} m, downwind {p['k_m_per_ms']:g} m per m/s of wind"
         coef = ""
+    elif meta["kind"] == "spread_ca":
+        c = meta.get("coefficients", {})
+        sel = f"threshold {p['decision_threshold']:.2f}, tau {c.get('tau_h', 0):.2f} h"
+        coef = (
+            f"base {np.exp(c.get('bias', 0)):.0f} m/h, wind {c.get('b_wind_speed', 0):+.3f}/(m/s), "
+            f"downwind {c.get('b_wind_align', 0):+.3f}/(m/s), upslope {c.get('b_slope', 0):+.2f}"
+        )
     else:
         sel = f"threshold {p['decision_threshold']:.2f}"
         top = list(meta.get("standardized_coef", {}).items())[:4]
@@ -171,7 +178,7 @@ def _training(runs: Path) -> list[str]:
     rows, spread = [], []
     for run in sorted(runs.glob("*/run.json")):
         meta = json.loads(run.read_text())
-        if meta.get("kind") in ("spread_logistic", "capsule_buffer"):
+        if meta.get("kind") in ("spread_logistic", "capsule_buffer", "spread_ca"):
             spread.append(_spread_row(run.parent.name, meta))
             continue
         hist = meta["history"]
@@ -266,6 +273,11 @@ def write_results(
         "`buffer_tuned` (isotropic radius grid-searched), `wind_buffer` (radius plus downwind reach proportional to HRRR wind), "
         "`front_logistic` (L2 logistic on engineered fire-relative features: distance, downwind/upslope alignment, fuels, moisture), "
         "`front_logistic_phys` (same, plus the pyretechnics forecast as two features).",
+        "- **Our model, `ours_ca`:** a learned minimum-travel-time spread automaton (`modeling/spread/ca.py`). "
+        "Per-cell rate of spread = exp(linear in fuels, canopy, moisture, burn history, Sentinel-2 NDVI/NBR), "
+        "faster with wind speed, downwind and upslope (coefficients constrained >= 0). Trained end to end "
+        "(soft IoU) on each split's training fires; P = sigmoid((24 h - arrival) / tau). The same equations run "
+        "live in the demo.",
         f"- **Reference model:** `{REF}` (current fire buffered by 480 m).",
         "- **Inputs:** every input passed the as-of temporal checks. LANDFIRE LF2016 uses the condition-date policy and is flagged.",
         "",

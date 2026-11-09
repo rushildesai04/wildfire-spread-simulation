@@ -127,6 +127,22 @@ pytest -m simulator                  # contract + spread-direction tests for eac
 Each `simulators/<name>/README.md` documents the pinned version, unit and orientation
 conventions (with source citations), and the fuel-moisture scenario used.
 
+### Our model: learned spread automaton (`ours_ca`)
+
+`src/wildfire/modeling/spread/ca.py` holds our model. It is a minimum-travel-time
+(Huygens) fire-spread model whose per-cell rate of spread is learned end to end from our
+multimodal inputs: fuels, canopy, fuel moisture, RH, ERC, burn history and Sentinel-2 NDVI/NBR.
+Directional terms (wind speed, downwind and upslope alignment) are constrained to be
+physically signed. The same model serves every scene and horizon, and the same equations
+run in numpy (benchmark), torch (training) and the browser (`web/demo/sim.js`, real time);
+`tests/integration/test_ca.py` checks that the three agree.
+
+```bash
+python -m wildfire.modeling fit-spread --index data/datasets/ca_all/index.jsonl \
+    --split data/splits/fire.json --kind ca --name ours_ca-fire --horizon-h 24 \
+    --device mps --out data/runs/fire/ours_ca      # ~4 min on Apple MPS; --device cpu is reproducible
+```
+
 ### Train-fitted spread baselines and the interactive demo
 
 ```bash
@@ -137,15 +153,17 @@ python -m wildfire.modeling fit-spread --index data/datasets/ca_all/index.jsonl 
     --split data/splits/fire.json --kind logistic --name front_logistic-fire --horizon-h 24 \
     --out data/runs/fire/front_logistic          # --kind buffer | wind_buffer | logistic [--physics-model pyretechnics]
 
-# interactive map of every test fire: imagery, terrain, fuels, wind, current/observed fire,
-# each model's forecast and TP/FP/FN error map, timeline playback, leaderboard with CIs
+# interactive map of every test fire: satellite + DEM shading, fuels, wind, current/observed
+# fire, every model's forecast and TP/FP/FN errors rendered smoothly on the GPU, timeline
+# playback, leaderboard with CIs, and a LIVE SIMULATION of our model (click to ignite,
+# change the wind, watch the front spread in real time)
 python scripts/build_demo.py --overwrite          # -> data/demo/ (git-ignored, ~tens of MB)
 python -m http.server 8765 -d data/demo           # open http://localhost:8765
 ```
 
 The demo is a static page (`web/demo/`, MapLibre GL from a pinned CDN URL, no build step).
 Basemap, 3D-terrain and font tiles load from public CDNs; scene overlays are local.
-Keys: space = play/pause, ←/→ = scene, e = forecast/error view.
+Keys: space = play/pause, ←/→ = scene, e = forecast/error view, s = live simulation.
 
 ### API keys
 

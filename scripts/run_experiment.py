@@ -48,7 +48,24 @@ SPREAD = {
     "wind_buffer": ["--kind", "wind_buffer"],
     "front_logistic": ["--kind", "logistic"],
     "front_logistic_phys": ["--kind", "logistic", "--physics-model", "pyretechnics"],
+    # OURS: learned spread cellular automaton (modeling/spread/ca.py); device via
+    # WILDFIRE_CA_DEVICE (default: mps/cuda when available; cpu is bitwise reproducible)
+    "ours_ca": ["--kind", "ca"],
 }
+
+
+def _ca_device() -> str:
+    import os
+
+    if os.environ.get("WILDFIRE_CA_DEVICE"):
+        return os.environ["WILDFIRE_CA_DEVICE"]
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
 PHYSICS = ["pyretechnics", "elmfire", "farsite"]
 log = logging.getLogger("experiment")
 
@@ -217,6 +234,7 @@ def step_spread() -> None:
                         "--split",
                         str(split_path),
                         *fit_args,
+                        *(["--device", _ca_device()] if name == "ours_ca" else []),
                         "--name",
                         f"{name}-{split}",
                         "--horizon-h",

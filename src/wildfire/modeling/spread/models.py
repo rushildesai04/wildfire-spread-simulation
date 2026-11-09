@@ -229,4 +229,8 @@ def load_spread_model(
         return SpreadLogisticModel(run_path=path, name=name or "")
     if kind == "capsule_buffer":
         return CapsuleBufferModel(run_path=path, name=name or "")
+    if kind == "spread_ca":
+        from wildfire.modeling.spread.ca import SpreadCAModel
+
+        return SpreadCAModel(run_path=path, name=name or "")  # type: ignore[return-value]
     raise ValueError(f"{run_dir}: unknown spread run kind {kind!r}")
