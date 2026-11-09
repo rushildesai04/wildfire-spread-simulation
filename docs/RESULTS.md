@@ -1,6 +1,6 @@
 # Results: multi-fire experiment
 
-Generated 2026-11-09 19:38 UTC by `scripts/run_experiment.py` at commit `c655756` (numbers computed from `data/evaluations/exp_*/records.jsonl`).
+Generated 2026-11-09 19:50 UTC by `scripts/run_experiment.py` at commit `0def1c9` (numbers computed from `data/evaluations/exp_*/records.jsonl`).
 
 ## Setup
 
