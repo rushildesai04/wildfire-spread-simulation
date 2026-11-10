@@ -118,7 +118,9 @@ class ExternalCommandPhysics:
                     inputs, horizon_h, np.zeros(grid.shape, np.float32), no_ignition=True
                 )
         if self.workdir is not None:
-            run_dir = self.workdir / f"{inputs.spec.scene_id}__{horizon_h:g}h"
+            # Per-simulator run dir (2026-11-09, review F-1): simulators sharing one workdir
+            # used to overwrite each other's bundle and arrival_time_h.tif.
+            run_dir = self.workdir / self.name / f"{inputs.spec.scene_id}__{horizon_h:g}h"
             values = self._predict_in(inputs, horizon_h, run_dir, fname)
         else:
             with tempfile.TemporaryDirectory(prefix="physics-") as tmp:

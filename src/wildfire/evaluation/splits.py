@@ -108,7 +108,12 @@ def bbox_distance_km(
 
 def apply_buffer(split: Split, distance_km: float, window_days: float | None = None) -> Split:
     """Drop train samples within ``distance_km`` of any test sample (and, if ``window_days``
-    is given, only those whose as_of is within that many days of the test sample)."""
+    is given, only those whose as_of is within that many days of the test sample).
+
+    Prefer ``window_days=None`` for held-out fire/year evaluation: a same-site fire one season
+    apart shares every static layer (terrain, fuels, fire history) with the test fire, and a
+    365 d window lets it through (2026-11-09 review F-4: 2020-CASQF vs 2021-CATIA, 0 km, 379 d).
+    """
     if distance_km < 0:
         raise ValueError("distance_km must be >= 0")
     for s in (*split.train, *split.test):
