@@ -387,6 +387,9 @@ def run(bundle_dir: Path, output_tif: Path) -> None:
         argv = [mpirun, "-np", "1", str(binary), "elmfire.data"]
     else:
         argv = [str(binary), "elmfire.data"]
+        # Inside a Slurm job, Open MPI reads SLURM_* as a direct `srun` launch and aborts in
+        # MPI_Init unless built with Slurm/PMI support; a standalone single rank needs neither.
+        env = {k: v for k, v in env.items() if not k.startswith("SLURM_")}
     proc = subprocess.run(
         argv,
         cwd=work,

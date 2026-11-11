@@ -36,7 +36,8 @@ from wildfire.modeling.learned.features import (
     FeatureSpec,
     PrithviPCA,
     extra_channels,
-    tokens_path,
+    feature_tokens_path,
+    jepa_dir,
 )
 from wildfire.modeling.learned.networks import build_network, pad_to_multiple, required_multiple
 from wildfire.modeling.tensors import (
@@ -231,11 +232,23 @@ def train(
     norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
     del raw_fit
     pca: PrithviPCA | None = None
-    pca_spec = next((f for f in cfg.extra_features if f.kind == "prithvi_pca"), None)
+    pca_specs = [f for f in cfg.extra_features if f.kind in ("prithvi_pca", "jepa_pca")]
+    if len(pca_specs) > 1:
+        raise ValueError("at most one PCA feature (prithvi_pca or jepa_pca) per run")
+    pca_spec = pca_specs[0] if pca_specs else None
+    if pca_spec is not None and pca_spec.kind == "jepa_pca":
+        # The JEPA encoder must not have been pretrained on any scene we validate or test on.
+        assert pca_spec.jepa_features is not None
+        src = json.loads((jepa_dir(data_root, pca_spec.jepa_features) / "source.json").read_text())
+        seen = set(src["pretrain_scenes"]) & ({e.scene_id for e in val_entries} | test_ids)
+        if seen:
+            raise LeakageError(
+                f"JEPA encoder was pretrained on val/test scenes: {sorted(seen)[:5]}"
+            )
     if pca_spec is not None:
         # PCA basis from FIT scenes only (never validation or test).
         pca = PrithviPCA.fit(
-            {e.scene_id: tokens_path(data_root, e.scene_id) for e in fit_entries},
+            {e.scene_id: feature_tokens_path(data_root, pca_spec, e.scene_id) for e in fit_entries},
             pca_spec.n_components,
             seed=cfg.seed,
         )

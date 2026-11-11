@@ -13,6 +13,9 @@ Steps
   train     per split: pixel_logistic, unet, unet_optical, unet_prithvi, hybrid
   spread    per split: fit buffer_tuned, wind_buffer, front_logistic(_phys) on train fires,
             predict the test scenes
+  jepa      per split: pretrain our multimodal JEPA on the fit scenes, extract features for
+            every scene, train unet_jepa (tensor_optical + JEPA PCA; control: unet_optical).
+            Not yet in evaluate/report: add "unet_jepa" to LEARNED once its runs exist
   evaluate  every model on the TEST scenes of each split (shared evaluation domain)
   report    fire-bootstrap CIs, paired differences, regime breakdowns -> docs/RESULTS.md
 
@@ -262,6 +265,61 @@ def step_spread() -> None:
             )
 
 
+def step_jepa() -> None:
+    import yaml
+
+    from wildfire.core.dataset import read_index
+
+    template = (CFG / "experiment" / "train_unet_jepa.yaml").read_text()
+    for split, split_path in SPLITS.items():
+        run = _run_dir(split, "jepa")
+        if not (run / "run.json").exists():
+            log.info("pretrain-jepa %s", split)
+            _model_cli(
+                [
+                    "pretrain-jepa",
+                    "--index",
+                    str(INDEX),
+                    "--split",
+                    str(split_path),
+                    "--tensor-spec",
+                    str(CFG / "experiment" / "tensor_optical.yaml"),
+                    "--config",
+                    str(CFG / "experiment" / "jepa.yaml"),
+                    "--out",
+                    str(run),
+                ]
+            )
+        n = len(read_index(INDEX))
+        feats = DATA / "features" / "jepa" / split
+        if len(list(feats.glob("*.npz"))) < n:
+            _model_cli(["jepa-features", "--run", str(run), "--index", str(INDEX), "--name", split])
+        unet = _run_dir(split, "unet_jepa")
+        if (unet / "run.json").exists():
+            log.info("train %s/unet_jepa: already done", split)
+            continue
+        train_cfg = yaml.safe_load(template)
+        for f in train_cfg["extra_features"]:
+            f["jepa_features"] = f["jepa_features"].format(split=split)
+        cfg = DATA / "logs" / f"train_unet_jepa_{split}.yaml"
+        cfg.write_text(yaml.safe_dump(train_cfg))
+        _model_cli(
+            [
+                "train",
+                "--index",
+                str(INDEX),
+                "--split",
+                str(split_path),
+                "--tensor-spec",
+                str(CFG / "experiment" / "tensor_optical.yaml"),
+                "--config",
+                str(cfg),
+                "--out",
+                str(unet),
+            ]
+        )
+
+
 def _model_names(split: str) -> list[str]:
     return (
         BASELINES + PHYSICS + [f"{n}-{split}" for n in LEARNED] + [f"{n}-{split}" for n in SPREAD]
@@ -327,6 +385,7 @@ STEPS = {
     "features": step_features,
     "train": step_train,
     "spread": step_spread,
+    "jepa": step_jepa,
     "evaluate": step_evaluate,
     "report": step_report,
 }

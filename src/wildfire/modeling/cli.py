@@ -161,6 +161,17 @@ def _features(args: argparse.Namespace) -> int:
     return 0
 
 
+def _jepa_features(args: argparse.Namespace) -> int:
+    from wildfire.modeling.learned.features import jepa_dir
+    from wildfire.modeling.learned.jepa import extract_features
+
+    root = DataPaths.from_env(args.data_dir).root
+    entries = read_index(args.index)
+    out = extract_features(args.run, root, entries, jepa_dir(root, args.name))
+    print(f"jepa features for {len(entries)} scene(s) -> {out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m wildfire.modeling")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -208,6 +219,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     pf.add_argument("--index", required=True, type=Path)
     pf.add_argument("--weights", type=Path, help="default: download pinned HF revision")
+    pj = sub.add_parser(
+        "pretrain-jepa", help="self-supervised multimodal JEPA on a split's fit scenes"
+    )
+    pj.add_argument("--index", required=True, type=Path)
+    pj.add_argument("--split", required=True, type=Path)
+    pj.add_argument("--tensor-spec", required=True, type=Path, help="must define modalities")
+    pj.add_argument("--config", required=True, type=Path, help="JEPAConfig YAML")
+    pj.add_argument("--out", required=True, type=Path, help="run directory")
+    pjf = sub.add_parser("jepa-features", help="per-patch JEPA encoder features for an index")
+    pjf.add_argument("--run", required=True, type=Path, help="pretrain-jepa run directory")
+    pjf.add_argument("--index", required=True, type=Path)
+    pjf.add_argument("--name", required=True, help="output: <data>/features/jepa/<name>/")
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
 
@@ -215,6 +238,22 @@ def main(argv: list[str] | None = None) -> int:
         return _predict_index(args, parser)
     if args.command == "features":
         return _features(args)
+    if args.command == "jepa-features":
+        return _jepa_features(args)
+    if args.command == "pretrain-jepa":
+        from wildfire.modeling.learned.jepa import JEPAConfig, pretrain
+
+        print(
+            pretrain(
+                args.index,
+                DataPaths.from_env(args.data_dir).root,
+                args.split,
+                TensorSpec.model_validate(yaml.safe_load(args.tensor_spec.read_text())),
+                JEPAConfig.model_validate(yaml.safe_load(args.config.read_text())),
+                args.out,
+            )
+        )
+        return 0
 
     if args.command == "train":
         from wildfire.modeling.learned.train import TrainConfig, train

@@ -135,3 +135,10 @@ channels:
   band: swir22
 include_valid_channels: true
 fill_value: 0.0
+modalities:
+  terrain: [elevation, slope, aspect]
+  fuels: [fbfm40, canopy]
+  optical: [optical]
+  fire: [goes_fire, active_fire]
+  fire_history: [fire_history]
+  weather: [weather, weather_daily]

@@ -98,7 +98,7 @@ def _target(scene: WildfireScene, horizon_h: float) -> tuple[np.ndarray, np.ndar
 def _new_iou(truth: np.ndarray, hard: np.ndarray) -> float | None:
     tp = np.count_nonzero(truth & hard)
     den = tp + np.count_nonzero(~truth & hard) + np.count_nonzero(truth & ~hard)
-    return None if den == 0 else tp / den
+    return None if den == 0 else float(tp) / float(den)
 
 
 def fire_mean(scores: dict[str, list[float]]) -> float:

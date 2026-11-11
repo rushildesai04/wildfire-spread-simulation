@@ -92,10 +92,16 @@ popd >/dev/null
 
 # 3. Smoke-check the binary links and reports its version banner.
 # The binary exits nonzero when given no namelist (expected); only check the banner.
-if ("$BUILD/elmfire" </dev/null 2>&1 || true) | grep -q "ELMFIRE"; then
+# Without SLURM_*: inside a job Open MPI would treat a standalone run as an srun launch.
+BANNER="$(
+  for v in $(compgen -e | grep '^SLURM_'); do unset "$v"; done
+  "$BUILD/elmfire" </dev/null 2>&1 || true
+)"
+if grep -q "ELMFIRE" <<<"$BANNER"; then
   echo "==> Built $BUILD/elmfire"
 else
-  echo "ERROR: built binary did not report an ELMFIRE banner" >&2
+  echo "ERROR: built binary did not report an ELMFIRE banner. Its output:" >&2
+  tail -n 20 <<<"$BANNER" >&2
   exit 1
 fi
 echo "==> Done. Set ELMFIRE_BIN=$BUILD/elmfire or rely on the default path."

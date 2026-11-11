@@ -1,0 +1,553 @@
+"""Multimodal JEPA: self-supervised pretraining of a shared encoder on scene inputs.
+
+A joint-embedding predictive architecture (Assran et al. 2023, I-JEPA) adapted to aligned
+multimodal rasters. No labels are used. The ``TensorSpec`` must group its layers into
+``modalities``:
+
+* every modality except ``weather`` gets its own patch stem (``patch`` x ``patch`` cells per
+  token); tokens carry a 2-D sin-cos position and a learned modality embedding;
+* ``weather`` (coarse, near-uniform over a scene) does not form tokens: it conditions every
+  token at its location through FiLM, so the encoder can relate fuels and terrain to wind.
+
+A context encoder sees a subset of the valid tokens and a narrow predictor regresses the
+target encoder's embeddings (an EMA of the context encoder, layer-normed) of hidden tokens:
+
+* spatial blocks: ``n_blocks`` rectangles of patch positions, hidden in every modality;
+* modality drop: with ``modality_drop_prob``, one modality hidden everywhere, so the encoder
+  must predict e.g. optical from terrain and fuels.
+
+Tokens with fewer than ``min_valid_fraction`` valid pixels (cloudy optical, absent layers)
+are neither context nor target. The loss is averaged within each modality first, then across
+modalities (``loss_balance: modality``), so always-valid, smooth layers such as terrain do
+not outweigh often-clouded optical just by contributing more tokens.
+
+Leakage guarantees, as in ``train.py``: only FIT scenes are read (train minus validation
+fires, carved with the same function, fraction and seed as downstream training), channel
+normalisation is fitted on them, and ``run.json`` records them. ``extract_features`` writes
+``source.json`` next to the features so downstream training can refuse an encoder that saw
+any of its validation or test scenes.
+
+Run directory: ``encoder.pt`` (context encoder state dict), ``norm.json``, ``run.json``.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import math
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+import torch
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from torch import nn
+from torch.nn import functional as F
+
+from wildfire import __version__
+from wildfire.core.dataset import DatasetEntry, read_index
+from wildfire.core.io import load_scene
+from wildfire.core.reproducibility import set_global_seed
+from wildfire.modeling.learned.train import LeakageError, _device, split_train_val
+from wildfire.modeling.tensors import (
+    NormalizationStats,
+    TensorSpec,
+    fit_normalization,
+    modality_channels,
+    stack_inputs,
+)
+
+log = logging.getLogger(__name__)
+
+WEATHER = "weather"
+"""Modality name used for FiLM conditioning instead of tokens."""
+SOURCE_FILE = "source.json"
+
+
+class JEPAConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    patch: int = Field(default=8, ge=2, le=32)
+    """Cells per token side (8 at 60 m = 480 m tokens)."""
+    crop: int = Field(default=128, ge=16, le=512)
+    dim: int = Field(default=192, ge=16, le=1024)
+    depth: int = Field(default=6, ge=1, le=24)
+    heads: int = Field(default=6, ge=1, le=16)
+    predictor_dim: int = Field(default=96, ge=16, le=1024)
+    predictor_depth: int = Field(default=3, ge=1, le=12)
+    n_blocks: int = Field(default=4, ge=1, le=16)
+    block_scale: tuple[float, float] = (0.1, 0.2)
+    """Area of each hidden block as a fraction of the crop."""
+    modality_drop_prob: float = Field(default=0.5, ge=0, le=1)
+    min_valid_fraction: float = Field(default=0.5, gt=0, le=1)
+    epochs: int = Field(default=100, ge=1, le=10_000)
+    crops_per_epoch: int = Field(default=512, ge=1, le=100_000)
+    batch_size: int = Field(default=16, ge=1, le=512)
+    lr: float = Field(default=5e-4, gt=0)
+    weight_decay: float = Field(default=0.05, ge=0)
+    warmup_fraction: float = Field(default=0.1, ge=0, lt=1)
+    ema_start: float = Field(default=0.996, ge=0, le=1)
+    """Target-encoder momentum, raised linearly to 1.0 over training."""
+    loss_balance: Literal["modality", "token"] = "modality"
+    """modality: mean per modality, then across modalities (each counts equally);
+    token: mean over all hidden tokens (modalities weighted by how many tokens they have)."""
+    val_fire_fraction: float = Field(default=0.2, ge=0, lt=1)
+    """Must match the downstream TrainConfig so pretraining never sees its validation fires."""
+    seed: int = 0
+    device: Literal["cpu", "mps", "cuda", "auto"] = "cpu"
+
+    @model_validator(mode="after")
+    def _shapes(self) -> JEPAConfig:
+        if self.crop % self.patch:
+            raise ValueError(f"crop {self.crop} must be a multiple of patch {self.patch}")
+        if self.dim % self.heads or self.predictor_dim % self.heads:
+            raise ValueError("dim and predictor_dim must be multiples of heads")
+        lo, hi = self.block_scale
+        if not 0 < lo <= hi <= 1:
+            raise ValueError(f"block_scale {self.block_scale} must satisfy 0 < lo <= hi <= 1")
+        return self
+
+
+@dataclass(frozen=True)
+class ModalityLayout:
+    """Which stacked channels feed which modality stem, validity, and FiLM."""
+
+    names: tuple[str, ...]
+    """Token modalities, in spec order."""
+    channels: tuple[tuple[int, ...], ...]
+    valid: tuple[tuple[int, ...], ...]
+    """Each modality's ``<layer>.__valid__`` channels; empty means always valid."""
+    weather: tuple[int, ...]
+
+    @classmethod
+    def from_spec(cls, spec: TensorSpec, channel_names: Sequence[str]) -> ModalityLayout:
+        groups = modality_channels(spec, channel_names)
+        token = [m for m in groups if m != WEATHER]
+        if not token:
+            raise ValueError("JEPA needs at least one modality other than 'weather'")
+        valid = tuple(
+            tuple(i for i in groups[m] if channel_names[i].endswith(".__valid__")) for m in token
+        )
+        return cls(
+            names=tuple(token),
+            channels=tuple(groups[m] for m in token),
+            valid=valid,
+            weather=groups.get(WEATHER, ()),
+        )
+
+
+def sincos_2d(h: int, w: int, dim: int) -> torch.Tensor:
+    """(h*w, dim) fixed 2-D sin-cos position embedding, row-major."""
+    if dim % 4:
+        raise ValueError("dim must be a multiple of 4 for a 2-D sin-cos embedding")
+    omega = 1.0 / 10000 ** (torch.arange(dim // 4, dtype=torch.float32) / (dim // 4))
+    ys, xs = torch.meshgrid(
+        torch.arange(h, dtype=torch.float32), torch.arange(w, dtype=torch.float32), indexing="ij"
+    )
+    parts = []
+    for coord in (ys.reshape(-1), xs.reshape(-1)):
+        a = coord[:, None] * omega[None]
+        parts += [a.sin(), a.cos()]
+    return torch.cat(parts, dim=1)
+
+
+class MultimodalTokenizer(nn.Module):
+    """(B, C, H, W) stack -> tokens (B, M, N, D) and token validity (B, M, N)."""
+
+    def __init__(self, layout: ModalityLayout, cfg: JEPAConfig) -> None:
+        super().__init__()
+        self.layout, self.patch, self.dim = layout, cfg.patch, cfg.dim
+        self.min_valid = cfg.min_valid_fraction
+        self.stems = nn.ModuleList(
+            nn.Conv2d(len(ch), cfg.dim, cfg.patch, stride=cfg.patch) for ch in layout.channels
+        )
+        self.modality_embed = nn.Parameter(torch.randn(len(layout.names), cfg.dim) * 0.02)
+        self.film: nn.Module | None = None
+        if layout.weather:
+            head = nn.Linear(cfg.dim, 2 * cfg.dim)
+            nn.init.zeros_(head.weight)  # start as identity: gamma = beta = 0
+            nn.init.zeros_(head.bias)
+            self.film = nn.Sequential(nn.Linear(len(layout.weather), cfg.dim), nn.GELU(), head)
+
+    def embedding(self, gh: int, gw: int, device: torch.device) -> torch.Tensor:
+        """(M*N, D) position + modality embedding of every token slot."""
+        pos = sincos_2d(gh, gw, self.dim).to(device)
+        return (self.modality_embed[:, None, :] + pos[None]).reshape(-1, self.dim)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        b, _, h, w = x.shape
+        gh, gw = h // self.patch, w // self.patch
+        tok = torch.stack(
+            [
+                stem(x[:, list(ch)]).flatten(2).transpose(1, 2)
+                for stem, ch in zip(self.stems, self.layout.channels, strict=True)
+            ],
+            dim=1,
+        )  # (B, M, N, D)
+        if self.film is not None:
+            wx = F.avg_pool2d(x[:, list(self.layout.weather)], self.patch)
+            gamma, beta = self.film(wx.flatten(2).transpose(1, 2)).chunk(2, dim=-1)
+            tok = tok * (1 + gamma[:, None]) + beta[:, None]
+        tok = tok + self.embedding(gh, gw, x.device).reshape(1, -1, gh * gw, self.dim)
+        valid = []
+        for vidx in self.layout.valid:
+            if vidx:
+                frac = F.avg_pool2d(x[:, list(vidx)].amax(dim=1, keepdim=True), self.patch)
+                valid.append(frac.flatten(1) >= self.min_valid)
+            else:
+                valid.append(torch.ones(b, gh * gw, dtype=torch.bool, device=x.device))
+        return tok, torch.stack(valid, dim=1)
+
+
+def _transformer(dim: int, heads: int, depth: int) -> nn.TransformerEncoder:
+    layer = nn.TransformerEncoderLayer(
+        dim, heads, 4 * dim, dropout=0.0, activation="gelu", batch_first=True, norm_first=True
+    )
+    return nn.TransformerEncoder(layer, depth, enable_nested_tensor=False)
+
+
+def _attend_mask(attend: torch.Tensor) -> torch.Tensor:
+    """Key padding mask; a sample with nothing to attend to attends to everything (its
+    outputs are never used) so attention never sees an all-masked row (NaN)."""
+    empty = ~attend.any(dim=1, keepdim=True)
+    return ~(attend | empty)
+
+
+class JEPAEncoder(nn.Module):
+    def __init__(self, layout: ModalityLayout, cfg: JEPAConfig) -> None:
+        super().__init__()
+        self.tokenizer = MultimodalTokenizer(layout, cfg)
+        self.blocks = _transformer(cfg.dim, cfg.heads, cfg.depth)
+        self.norm = nn.LayerNorm(cfg.dim)
+
+    def tokens(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Flattened tokens (B, M*N, D) and validity (B, M*N)."""
+        tok, valid = self.tokenizer(x)
+        b, m, n, d = tok.shape
+        return tok.reshape(b, m * n, d), valid.reshape(b, m * n)
+
+    def encode(self, tok: torch.Tensor, attend: torch.Tensor) -> torch.Tensor:
+        return self.norm(self.blocks(tok, src_key_padding_mask=_attend_mask(attend)))
+
+
+class JEPAPredictor(nn.Module):
+    def __init__(self, cfg: JEPAConfig) -> None:
+        super().__init__()
+        self.inp = nn.Linear(cfg.dim, cfg.predictor_dim)
+        self.query = nn.Linear(cfg.dim, cfg.predictor_dim)
+        self.mask_token = nn.Parameter(torch.zeros(cfg.predictor_dim))
+        self.blocks = _transformer(cfg.predictor_dim, cfg.heads, cfg.predictor_depth)
+        self.norm = nn.LayerNorm(cfg.predictor_dim)
+        self.out = nn.Linear(cfg.predictor_dim, cfg.dim)
+
+    def forward(
+        self,
+        z: torch.Tensor,
+        slot_embed: torch.Tensor,
+        context: torch.Tensor,
+        target: torch.Tensor,
+    ) -> torch.Tensor:
+        """Context outputs ``z`` (B, T, D) + slot embeddings (T, D) -> predictions (B, T, D)."""
+        q = self.mask_token + self.query(slot_embed)[None]
+        h = torch.where(target[..., None], q, self.inp(z))
+        h = self.blocks(h, src_key_padding_mask=_attend_mask(context | target))
+        return self.out(self.norm(h))
+
+
+def sample_masks(
+    valid: np.ndarray, cfg: JEPAConfig, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Context and target masks (B, M, gh, gw) from token validity of the same shape."""
+    b, m, gh, gw = valid.shape
+    target = np.zeros_like(valid)
+    for i in range(b):
+        for _ in range(cfg.n_blocks):
+            area = rng.uniform(*cfg.block_scale) * gh * gw
+            aspect = math.exp(rng.uniform(math.log(0.75), math.log(1.5)))
+            bh = int(np.clip(round(math.sqrt(area * aspect)), 1, gh))
+            bw = int(np.clip(round(math.sqrt(area / aspect)), 1, gw))
+            r, c = int(rng.integers(gh - bh + 1)), int(rng.integers(gw - bw + 1))
+            target[i, :, r : r + bh, c : c + bw] = True
+        present = [j for j in range(m) if valid[i, j].any()]
+        if len(present) > 1 and rng.random() < cfg.modality_drop_prob:
+            target[i, int(rng.choice(present))] = True  # another modality stays as context
+    target &= valid
+    return valid & ~target, target
+
+
+def masked_prediction_loss(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    selected: torch.Tensor,
+    n_modalities: int,
+    balance: Literal["modality", "token"] = "modality",
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Smooth-L1 between predicted and target embeddings (B, M*N, D) on ``selected``
+    tokens (B, M*N), tokens laid out modality-major. Returns the loss and the per-modality
+    mean loss (M,), NaN for modalities with no selected token."""
+    b, t, _ = pred.shape
+    per_token = F.smooth_l1_loss(pred, target, reduction="none").mean(dim=-1)
+    sel = selected.reshape(b, n_modalities, t // n_modalities).float()
+    sums = (per_token.reshape(sel.shape) * sel).sum(dim=(0, 2))
+    counts = sel.sum(dim=(0, 2))
+    present = counts > 0
+    per_modality = torch.where(present, sums / counts.clamp(min=1), torch.nan)
+    if balance == "modality":
+        loss = per_modality[present].mean()
+    else:
+        loss = sums.sum() / counts.sum().clamp(min=1)
+    return loss, per_modality.detach()
+
+
+def _random_crops(
+    stacks: list[np.ndarray], n: int, size: int, rng: np.random.Generator
+) -> np.ndarray:
+    """(n, C, size, size) crops; scenes smaller than ``size`` are zero-padded (invalid)."""
+    out = np.zeros((n, stacks[0].shape[0], size, size), np.float32)
+    for k in range(n):
+        x = stacks[int(rng.integers(len(stacks)))]
+        h, w = x.shape[-2:]
+        ph, pw = min(size, h), min(size, w)
+        r, c = int(rng.integers(h - ph + 1)), int(rng.integers(w - pw + 1))
+        out[k, :, :ph, :pw] = x[:, r : r + ph, c : c + pw]
+    return out
+
+
+def _fit_entries(
+    index_path: Path, split_path: Path, fraction: float, seed: int
+) -> tuple[list[DatasetEntry], list[DatasetEntry], set[str]]:
+    """Fit and validation entries of the split's train side, and the test scene IDs."""
+    split = json.loads(Path(split_path).read_text())
+    train_ids, test_ids = set(split["train"]), set(split["test"])
+    if train_ids & test_ids:
+        raise LeakageError(
+            f"split lists scenes in both train and test: {sorted(train_ids & test_ids)[:5]}"
+        )
+    entries = {e.scene_id: e for e in read_index(index_path)}
+    missing = train_ids - set(entries)
+    if missing:
+        raise ValueError(f"split references scenes absent from index: {sorted(missing)[:5]}")
+    train_entries = sorted((entries[s] for s in train_ids), key=lambda e: e.scene_id)
+    test_fires = {entries[s].fire_id for s in test_ids if s in entries}
+    if {e.fire_id for e in train_entries} & test_fires:
+        raise LeakageError("a fire appears in both train and test scenes")
+    fit, val = split_train_val(train_entries, fraction, seed)
+    if not fit:
+        raise ValueError("no pretraining scenes left after carving validation fires")
+    return fit, val, test_ids
+
+
+def _lr_at(step: int, total: int, cfg: JEPAConfig) -> float:
+    warm = int(cfg.warmup_fraction * total)
+    if step < warm:
+        return cfg.lr * (step + 1) / warm
+    progress = (step - warm) / max(1, total - warm)
+    return cfg.lr * 0.5 * (1 + math.cos(math.pi * progress))
+
+
+def pretrain(
+    index_path: Path,
+    data_root: Path,
+    split_path: Path,
+    spec: TensorSpec,
+    cfg: JEPAConfig,
+    out_dir: Path,
+) -> Path:
+    set_global_seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+    fit_entries, val_entries, test_ids = _fit_entries(
+        index_path, split_path, cfg.val_fire_fraction, cfg.seed
+    )
+    log.info(
+        "jepa pretrain: %d fit scene(s) / %d fire(s); excluded %d val + %d test scene(s)",
+        len(fit_entries),
+        len({e.fire_id for e in fit_entries}),
+        len(val_entries),
+        len(test_ids),
+    )
+    raw = [stack_inputs(load_scene(data_root / e.scene_dir).inputs(), spec) for e in fit_entries]
+    norm = fit_normalization(raw)
+    norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
+    names = raw[0].names
+    stacks = []
+    for t in raw:  # same result as stack_inputs(..., norm), without re-reading the scenes
+        arr = norm.apply(t.x, names)
+        arr[~t.valid] = spec.fill_value
+        stacks.append(arr)
+    del raw
+    layout = ModalityLayout.from_spec(spec, names)
+
+    device = _device(cfg.device)
+    encoder = JEPAEncoder(layout, cfg).to(device)
+    target_enc = copy.deepcopy(encoder).requires_grad_(False)
+    predictor = JEPAPredictor(cfg).to(device)
+    params = [*encoder.parameters(), *predictor.parameters()]
+    opt = torch.optim.AdamW(params, lr=cfg.lr, weight_decay=cfg.weight_decay)
+    rng = np.random.default_rng(cfg.seed)
+    steps_per_epoch = math.ceil(cfg.crops_per_epoch / cfg.batch_size)
+    total = cfg.epochs * steps_per_epoch
+    gh = gw = cfg.crop // cfg.patch
+    m = len(layout.names)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    history: list[dict[str, float | int]] = []
+    step = 0
+    t0 = time.monotonic()
+    for epoch in range(1, cfg.epochs + 1):
+        encoder.train()
+        predictor.train()
+        crops = _random_crops(stacks, cfg.crops_per_epoch, cfg.crop, rng)
+        losses: list[float] = []
+        spreads: list[float] = []
+        mod_losses: list[np.ndarray] = []
+        for i in range(0, len(crops), cfg.batch_size):
+            x = torch.from_numpy(crops[i : i + cfg.batch_size]).to(device)
+            tok, valid = encoder.tokens(x)
+            ctx_np, tgt_np = sample_masks(valid.reshape(-1, m, gh, gw).cpu().numpy(), cfg, rng)
+            ctx = torch.from_numpy(ctx_np.reshape(len(x), -1)).to(device)
+            tgt = torch.from_numpy(tgt_np.reshape(len(x), -1)).to(device)
+            usable = ctx.any(dim=1) & tgt.any(dim=1)
+            for g in opt.param_groups:
+                g["lr"] = _lr_at(step, total, cfg)
+            ema = cfg.ema_start + (1.0 - cfg.ema_start) * step / max(1, total - 1)
+            step += 1
+            if not usable.any():
+                continue
+            with torch.no_grad():
+                ttok, tvalid = target_enc.tokens(x)
+                zt = F.layer_norm(target_enc.encode(ttok, tvalid), (cfg.dim,))
+            z = encoder.encode(tok, ctx)
+            slots = encoder.tokenizer.embedding(gh, gw, device)
+            pred = predictor(z, slots, ctx, tgt)
+            loss, per_mod = masked_prediction_loss(
+                pred, zt, tgt & usable[:, None], m, cfg.loss_balance
+            )
+            mod_losses.append(per_mod.cpu().numpy())
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            with torch.no_grad():
+                for pt, pc in zip(target_enc.parameters(), encoder.parameters(), strict=True):
+                    pt.mul_(ema).add_(pc.detach(), alpha=1 - ema)
+                # Collapse monitor: per-dimension spread of target embeddings across tokens.
+                spreads.append(float(zt[tvalid].std(dim=0).mean().cpu()))
+            losses.append(float(loss.detach().cpu()))
+        rec: dict[str, float | int] = {
+            "epoch": epoch,
+            "loss": float(np.mean(losses)) if losses else float("nan"),
+            "target_std": float(np.mean(spreads)) if spreads else float("nan"),
+            "ema": ema,
+        }
+        if mod_losses:
+            per_epoch = np.nanmean(np.stack(mod_losses), axis=0)  # NaN: never hidden this epoch
+            rec.update(
+                {f"loss_{n}": float(v) for n, v in zip(layout.names, per_epoch, strict=True)}
+            )
+        history.append(rec)
+        log.info("jepa epoch %d: %s", epoch, {k: v for k, v in rec.items() if k != "epoch"})
+
+    torch.save(encoder.state_dict(), out_dir / "encoder.pt")
+    norm.save(out_dir / "norm.json")
+    run = {
+        "wildfire_cv_version": __version__,
+        "torch_version": torch.__version__,
+        "config": cfg.model_dump(mode="json"),
+        "tensor_spec": spec.model_dump(mode="json"),
+        "channels": list(names),
+        "token_modalities": list(layout.names),
+        "film_channels": [names[i] for i in layout.weather],
+        "pretrain_scenes": [e.scene_id for e in fit_entries],
+        "val_scenes_excluded": [e.scene_id for e in val_entries],
+        "test_scenes_excluded": sorted(test_ids),
+        "split_file": str(split_path),
+        "index_file": str(index_path),
+        "history": history,
+        "train_seconds": round(time.monotonic() - t0, 2),
+    }
+    (out_dir / "run.json").write_text(json.dumps(run, indent=2))
+    log.info("jepa run written to %s", out_dir)
+    return out_dir
+
+
+def load_encoder(
+    run_dir: Path,
+) -> tuple[JEPAEncoder, TensorSpec, NormalizationStats, dict[str, Any]]:
+    run = json.loads((run_dir / "run.json").read_text())
+    cfg = JEPAConfig.model_validate(run["config"])
+    spec = TensorSpec.model_validate(run["tensor_spec"])
+    encoder = JEPAEncoder(ModalityLayout.from_spec(spec, run["channels"]), cfg)
+    encoder.load_state_dict(
+        torch.load(run_dir / "encoder.pt", map_location="cpu", weights_only=True)
+    )
+    return encoder.eval(), spec, NormalizationStats.load(run_dir / "norm.json"), run
+
+
+@torch.no_grad()
+def scene_features(
+    encoder: JEPAEncoder, x: np.ndarray, cfg: JEPAConfig, device: torch.device
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-patch features (D, gh, gw) and validity (gh, gw) for one normalised (C, H, W).
+
+    The scene is tiled into ``crop`` windows (the context size seen in pretraining); each
+    patch feature is the mean of its valid modality tokens' encoder outputs.
+    """
+    _, h, w = x.shape
+    ph, pw = -h % cfg.crop, -w % cfg.crop
+    xp = np.pad(x, ((0, 0), (0, ph), (0, pw)))
+    g = cfg.crop // cfg.patch
+    gh, gw = xp.shape[1] // cfg.patch, xp.shape[2] // cfg.patch
+    feats = np.zeros((cfg.dim, gh, gw), np.float32)
+    valid = np.zeros((gh, gw), bool)
+    m = len(encoder.tokenizer.layout.names)
+    for r in range(0, xp.shape[1], cfg.crop):
+        for col in range(0, xp.shape[2], cfg.crop):
+            tile = torch.from_numpy(xp[None, :, r : r + cfg.crop, col : col + cfg.crop]).to(device)
+            tok, tv = encoder.tokens(tile)
+            z = encoder.encode(tok, tv).reshape(m, g * g, cfg.dim)
+            v = tv.reshape(m, g * g)
+            mean = (z * v[..., None]).sum(0) / v.sum(0).clamp(min=1)[:, None]
+            rr, cc = r // cfg.patch, col // cfg.patch
+            feats[:, rr : rr + g, cc : cc + g] = mean.T.reshape(cfg.dim, g, g).cpu().numpy()
+            valid[rr : rr + g, cc : cc + g] = v.any(0).reshape(g, g).cpu().numpy()
+    return feats, valid
+
+
+def extract_features(
+    run_dir: Path, data_root: Path, entries: Sequence[DatasetEntry], out_dir: Path
+) -> Path:
+    """Write ``<scene_id>.npz`` (tokens, valid, shape, patch) per scene and ``source.json``.
+
+    Resumable: scenes with features already on disk are skipped.
+    """
+    encoder, spec, norm, run = load_encoder(run_dir)
+    cfg = JEPAConfig.model_validate(run["config"])
+    device = _device(cfg.device)
+    encoder.to(device)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    source = {
+        "jepa_run": str(run_dir),
+        "pretrain_scenes": run["pretrain_scenes"],
+        "patch": cfg.patch,
+        "dim": cfg.dim,
+    }
+    src_path = out_dir / SOURCE_FILE
+    if src_path.exists() and json.loads(src_path.read_text()) != source:
+        raise ValueError(f"{out_dir} holds features of a different JEPA run; use a new directory")
+    src_path.write_text(json.dumps(source, indent=2))
+    for i, e in enumerate(entries, start=1):
+        path = out_dir / f"{e.scene_id}.npz"
+        if path.exists():
+            continue
+        t = stack_inputs(load_scene(data_root / e.scene_dir).inputs(), spec, norm)
+        if list(t.names) != run["channels"]:
+            raise ValueError(f"{e.scene_id}: channel layout differs from the JEPA run's")
+        feats, valid = scene_features(encoder, t.x, cfg, device)
+        np.savez_compressed(
+            path, tokens=feats, valid=valid, shape=np.array(t.x.shape[1:]), patch=cfg.patch
+        )
+        log.info("[%d/%d] jepa features %s", i, len(entries), e.scene_id)
+    return out_dir

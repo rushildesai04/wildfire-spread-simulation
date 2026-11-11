@@ -1,6 +1,6 @@
 # HPC run status and next steps
 
-Last updated 2026-10-29. Update this file as steps complete.
+Last updated 2026-11-11. Update this file as steps complete.
 
 ## Cluster facts
 
@@ -20,28 +20,33 @@ Last updated 2026-10-29. Update this file as steps complete.
 
 1. `scripts/hpc/setup.sh` (uv env, offline tests, Prithvi weights, 25 part configs).
 2. `scripts/hpc/smoke.sh` passed on the cluster.
-3. Submitted 2026-10-29: downloads `sbatch --array=0-24%5 scripts/hpc/download.sbatch`
-   (job 14794) and simulator build `sbatch scripts/hpc/simulators.sbatch` (job 14795).
+3. Downloads complete: 125 scenes from 25 fires.
+4. Simulators built (job 27811). System OpenMPI failed (`opal_pmix_base_select failed`);
+   `HPC_PRIVATE_MPI=1` builds a private OpenMPI via `scripts/hpc/build_openmpi.sh`.
+5. Physics (job 27842, 1 h 06 min, 2026-11-10): merge, splits (held-out fire 70/40,
+   held-out year 40/50 scenes), persistence, pyretechnics on all scenes, ELMFIRE and FARSITE
+   on all 75 test scenes, zero failures. Peak memory about 350 MB.
+
+## GPU node boot failures
+
+- `g2-standard-12` nodes often never boot: Slurm requeues the job or cancels it as root on
+  a 10-minute clock, and the waiting time is still recorded in accounting. Training jobs
+  27843, 28092 and 28157 all died this way on 2026-11-10 (about 1.7 GPU h, no work done).
+- Log them with `bash scripts/hpc/boot_failures.sh` (reads `sacct` only; appends to
+  `data/logs/slurm/boot_failures.tsv`). Resubmit by hand; no auto-resubmit. If it persists,
+  send the TSV to NYU HPC support.
 
 ## Next steps
 
-1. Check jobs 14794 / 14795 started cleanly:
-   `tail -n 30 data/logs/slurm/wf-download-14794_0.out` and
-   `tail -n 30 data/logs/slurm/wf-simulators-14795.out`.
-   - Connection errors: compute nodes lack internet; cancel and run
-     `bash scripts/hpc/download.sbatch` in tmux on the login node.
-   - `mpifort not on PATH`: fix `HPC_MODULES` in `site.sh`, resubmit simulators.
-2. When downloads finish: `python scripts/hpc/check_dataset.py`; resubmit failed task ids
-   (`sbatch --array=3,17 scripts/hpc/download.sbatch`) until all 25 parts are complete
-   (expected 125 scenes, as in `docs/RESULTS.md`).
-3. Simulator log must end with the `pytest -m simulator` tests passing.
-4. `sbatch scripts/hpc/physics.sbatch` (merge, splits, baselines, pyretechnics on all
-   scenes, ELMFIRE/FARSITE on test scenes).
-5. `sbatch --partition=g2-standard-12 --dependency=afterok:<physics_jobid> scripts/hpc/train.sbatch`
-   (Prithvi features, 5 learned models x 2 splits, evaluation, report).
-6. Compare `git diff docs/RESULTS.md` with the committed results (Mac/MPS run at `db9eb90`).
+1. Training: `sbatch --partition=g2-standard-12 scripts/hpc/train.sbatch` (Prithvi
+   features, 5 learned models x 2 splits, spread baselines, `ours_ca`, evaluation, report).
+   Resubmitted 2026-11-11 as job 28474.
+2. Compare `git diff docs/RESULTS.md` with the committed results (Mac/MPS run at `db9eb90`).
    GPU runs are not bitwise reproducible; for final numbers set `device: cpu` in
    `configs/experiment/train_*.yaml`.
+3. JEPA: pretrain with `configs/experiment/jepa.yaml` (per-modality loss balance by default,
+   `loss_balance: token` for the old behaviour), then `train_unet_jepa.yaml`; about 1 GPU h.
+   Add `unet_jepa` to the report.
 
 ## After the baseline reproduction (research work, `docs/NEXT_STEPS.md` item 4 onwards)
 

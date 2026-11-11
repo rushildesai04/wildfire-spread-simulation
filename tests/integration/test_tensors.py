@@ -21,6 +21,7 @@ from wildfire.modeling.tensors import (
     NormalizationStats,
     TensorSpec,
     fit_normalization,
+    modality_channels,
     stack_inputs,
     training_pair,
 )
@@ -151,3 +152,36 @@ def test_circular_transform(dataset: tuple[DataPaths, Path, Path]) -> None:
     assert t.names == ("aspect.aspect|sin_deg", "aspect.aspect|cos_deg")
     m = t.valid[0]
     np.testing.assert_allclose(t.x[0][m] ** 2 + t.x[1][m] ** 2, 1.0, atol=1e-5)
+
+
+def test_modality_channels_groups_every_channel_once() -> None:
+    spec = TensorSpec(
+        channels=(ChannelSpec(layer="elev", band="z"), ChannelSpec(layer="wx", band="u")),
+        modalities={"terrain": ("elev",), "weather": ("wx",)},
+    )
+    names = ("elev.z", "wx.u", "elev.__valid__", "wx.__valid__")
+    assert modality_channels(spec, names) == {"terrain": (0, 2), "weather": (1, 3)}
+
+
+def test_modalities_must_cover_layers_exactly() -> None:
+    channels = (ChannelSpec(layer="elev", band="z"), ChannelSpec(layer="wx", band="u"))
+    with pytest.raises(ValueError, match="ungrouped"):
+        TensorSpec(channels=channels, modalities={"terrain": ("elev",)})
+    with pytest.raises(ValueError, match="more than one"):
+        TensorSpec(channels=channels, modalities={"a": ("elev", "wx"), "b": ("wx",)})
+    with pytest.raises(ValueError, match="no modalities"):
+        modality_channels(TensorSpec(channels=channels), ("elev.z",))
+
+
+def test_multimodal_experiment_spec_is_grouped() -> None:
+    spec = TensorSpec.model_validate(
+        yaml.safe_load((REPO / "configs/experiment/tensor_optical.yaml").read_text())
+    )
+    assert set(spec.modalities) == {
+        "terrain",
+        "fuels",
+        "optical",
+        "fire",
+        "fire_history",
+        "weather",
+    }
