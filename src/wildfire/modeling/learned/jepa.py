@@ -38,7 +38,6 @@ import logging
 import math
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -52,19 +51,17 @@ from wildfire import __version__
 from wildfire.core.dataset import DatasetEntry, read_index
 from wildfire.core.io import load_scene
 from wildfire.core.reproducibility import set_global_seed
+from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.train import LeakageError, _device, split_train_val
 from wildfire.modeling.tensors import (
     NormalizationStats,
     TensorSpec,
     fit_normalization,
-    modality_channels,
     stack_inputs,
 )
 
 log = logging.getLogger(__name__)
 
-WEATHER = "weather"
-"""Modality name used for FiLM conditioning instead of tokens."""
 SOURCE_FILE = "source.json"
 
 
@@ -110,34 +107,6 @@ class JEPAConfig(BaseModel):
         if not 0 < lo <= hi <= 1:
             raise ValueError(f"block_scale {self.block_scale} must satisfy 0 < lo <= hi <= 1")
         return self
-
-
-@dataclass(frozen=True)
-class ModalityLayout:
-    """Which stacked channels feed which modality stem, validity, and FiLM."""
-
-    names: tuple[str, ...]
-    """Token modalities, in spec order."""
-    channels: tuple[tuple[int, ...], ...]
-    valid: tuple[tuple[int, ...], ...]
-    """Each modality's ``<layer>.__valid__`` channels; empty means always valid."""
-    weather: tuple[int, ...]
-
-    @classmethod
-    def from_spec(cls, spec: TensorSpec, channel_names: Sequence[str]) -> ModalityLayout:
-        groups = modality_channels(spec, channel_names)
-        token = [m for m in groups if m != WEATHER]
-        if not token:
-            raise ValueError("JEPA needs at least one modality other than 'weather'")
-        valid = tuple(
-            tuple(i for i in groups[m] if channel_names[i].endswith(".__valid__")) for m in token
-        )
-        return cls(
-            names=tuple(token),
-            channels=tuple(groups[m] for m in token),
-            valid=valid,
-            weather=groups.get(WEATHER, ()),
-        )
 
 
 def sincos_2d(h: int, w: int, dim: int) -> torch.Tensor:

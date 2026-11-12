@@ -14,6 +14,7 @@ import torch
 from wildfire.core.prediction import ModelFamily, PredictionKind, PredictionMeta, SpatialPrediction
 from wildfire.core.scene import SceneInputs
 from wildfire.modeling.learned.features import FeatureSpec, PrithviPCA, extra_channels
+from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.networks import build_network, required_multiple
 from wildfire.modeling.learned.train import predict_full
 from wildfire.modeling.tensors import NormalizationStats, TensorSpec, stack_inputs
@@ -41,8 +42,13 @@ class LearnedSceneModel:
         self.multiple = required_multiple(self.architecture, cfg["unet_depth"])
         weights = (self.run_dir / "model.pt").read_bytes()
         self.version = hashlib.sha256(weights).hexdigest()[:12]
+        layout_d = self.run.get("modality_layout")
         net = build_network(
-            self.architecture, self.run["in_channels"], cfg["unet_base"], cfg["unet_depth"]
+            self.architecture,
+            self.run["in_channels"],
+            cfg["unet_base"],
+            cfg["unet_depth"],
+            ModalityLayout.from_dict(layout_d) if layout_d else None,
         )
         net.load_state_dict(
             torch.load(self.run_dir / "model.pt", map_location="cpu", weights_only=True)

@@ -10,7 +10,8 @@ Steps
   predict   persistence, persistence_buf480m, pyretechnics on ALL scenes (pyretechnics also
             feeds the hybrid); elmfire and farsite on the TEST scenes of both splits
   features  frozen Prithvi-EO tokens for every scene
-  train     per split: pixel_logistic, unet, unet_optical, unet_prithvi, hybrid
+  train     per split: pixel_logistic, unet, unet_optical, unet_prithvi, hybrid, fusion,
+            fusion_optical
   spread    per split: fit buffer_tuned, wind_buffer, front_logistic(_phys) on train fires,
             predict the test scenes
   jepa      per split: pretrain our multimodal JEPA on the fit scenes, extract features for
@@ -20,6 +21,8 @@ Steps
   report    fire-bootstrap CIs, paired differences, regime breakdowns -> docs/RESULTS.md
 
 Every step skips work already done, so the script can be re-run after an interruption.
+``--seeds 0 1 2 3 4`` trains, evaluates and reports every learned model over several seeds
+(seed 0 reuses the existing runs).
 """
 
 from __future__ import annotations
@@ -43,6 +46,9 @@ LEARNED = {
     "unet_optical": ("train_unet", "tensor_optical"),
     "unet_prithvi": ("train_unet_prithvi", "tensor_engineered"),
     "hybrid": ("train_hybrid", "tensor_engineered"),
+    # OURS: per-modality fusion (networks.FusionNet); controls: unet, unet_optical
+    "fusion": ("train_fusion", "tensor_engineered"),
+    "fusion_optical": ("train_fusion", "tensor_optical"),
 }
 BASELINES = ["persistence", "persistence_buf480m"]
 SPREAD = {
@@ -195,9 +201,38 @@ def _run_dir(split: str, name: str) -> Path:
     return DATA / "runs" / split / name
 
 
+SEEDS: list[int] = [0]
+"""Training seeds (``--seeds``). Seed 0 is ``<name>``, seed k > 0 is ``<name>_s<k>``; the
+report averages each scene's metrics over a model's seeds before the fire bootstrap. The
+seed sets weight init, patch sampling and which training fires are held out for validation."""
+
+
+def _learned_runs() -> dict[str, tuple[str, str, int]]:
+    """run name -> (train config, tensor spec, seed) for every LEARNED model and seed."""
+    return {
+        (name if seed == 0 else f"{name}_s{seed}"): (cfg, spec, seed)
+        for name, (cfg, spec) in LEARNED.items()
+        for seed in SEEDS
+    }
+
+
+def _train_config(cfg: str, seed: int) -> Path:
+    """The experiment TrainConfig, with ``seed`` overridden unless it is 0."""
+    import yaml
+
+    path = CFG / "experiment" / f"{cfg}.yaml"
+    if seed == 0:
+        return path
+    d = yaml.safe_load(path.read_text())
+    d["seed"] = seed
+    out = DATA / "logs" / f"{cfg}_s{seed}.yaml"
+    out.write_text(yaml.safe_dump(d, sort_keys=False))
+    return out
+
+
 def step_train() -> None:
     for split, split_path in SPLITS.items():
-        for name, (cfg, spec) in LEARNED.items():
+        for name, (cfg, spec, seed) in _learned_runs().items():
             run = _run_dir(split, name)
             if (run / "run.json").exists():
                 log.info("train %s/%s: already done", split, name)
@@ -213,7 +248,7 @@ def step_train() -> None:
                     "--tensor-spec",
                     str(CFG / "experiment" / f"{spec}.yaml"),
                     "--config",
-                    str(CFG / "experiment" / f"{cfg}.yaml"),
+                    str(_train_config(cfg, seed)),
                     "--out",
                     str(run),
                 ]
@@ -322,7 +357,10 @@ def step_jepa() -> None:
 
 def _model_names(split: str) -> list[str]:
     return (
-        BASELINES + PHYSICS + [f"{n}-{split}" for n in LEARNED] + [f"{n}-{split}" for n in SPREAD]
+        BASELINES
+        + PHYSICS
+        + [f"{n}-{split}" for n in _learned_runs()]
+        + [f"{n}-{split}" for n in SPREAD]
     )
 
 
@@ -331,7 +369,7 @@ def step_evaluate() -> None:
 
     for split, split_path in SPLITS.items():
         test = json.loads(split_path.read_text())["test"]
-        for name in LEARNED:
+        for name in _learned_runs():
             cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
             cfg.write_text(
                 yaml.safe_dump({"run_dir": str(_run_dir(split, name)), "name": f"{name}-{split}"})
@@ -394,7 +432,15 @@ STEPS = {
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", nargs="+", default=["all"], choices=["all", *STEPS])
+    ap.add_argument(
+        "--seeds",
+        nargs="+",
+        type=int,
+        default=[0],
+        help="training seeds for train/evaluate/report (seed 0 = the original runs)",
+    )
     args = ap.parse_args()
+    SEEDS[:] = sorted(set(args.seeds))
     from wildfire.logging_setup import configure_logging
 
     configure_logging(False)

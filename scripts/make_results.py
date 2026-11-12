@@ -5,6 +5,7 @@ CI excludes zero."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -34,10 +35,87 @@ def _base(name: str) -> str:
     return name.rsplit("-", 1)[0] if name.endswith(("-fire", "-year")) else name
 
 
+_SEED = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)(?P<split>-(fire|year))$")
+
+
+def _seed_of(name: str) -> tuple[str, int]:
+    """'unet_s3-fire' -> ('unet-fire', 3); names without a seed suffix are seed 0."""
+    m = _SEED.match(name)
+    return (m["model"] + m["split"], int(m["seed"])) if m else (name, 0)
+
+
+def average_seeds(recs: list[Any]) -> tuple[list[Any], dict[str, dict[int, list[Any]]]]:
+    """Collapse the seeds of each learned model into one record per scene.
+
+    Every numeric metric is the mean over the model's seeds on that scene; calibration bins
+    are pooled. Returns the averaged records and model -> seed -> that seed's own records.
+    A model whose seeds were not all scored on the same scenes is an error, not averaged.
+    """
+    by_model: dict[str, dict[int, list[Any]]] = defaultdict(lambda: defaultdict(list))
+    for r in recs:
+        model, seed = _seed_of(r.model_name)
+        by_model[model][seed].append(r)
+    out: list[Any] = []
+    seeded = {m: dict(v) for m, v in by_model.items() if len(v) > 1}
+    for model, seeds in by_model.items():
+        if model not in seeded:
+            out += next(iter(seeds.values()))
+            continue
+        scenes = {s: {r.scene_id: r for r in rs} for s, rs in seeds.items()}
+        ids = {frozenset(v) for v in scenes.values()}
+        if len(ids) != 1:
+            raise ValueError(f"{model}: seeds were scored on different scenes")
+        for sid in sorted(next(iter(ids))):
+            group = [scenes[s][sid] for s in sorted(scenes)]
+            metrics: dict[str, float | int | None] = {}
+            for k in group[0].metrics:
+                vals = [g.metrics.get(k) for g in group]
+                ok = [float(v) for v in vals if v is not None and not np.isnan(float(v))]
+                metrics[k] = float(np.mean(ok)) if ok else None
+            rel = None
+            if all(g.reliability for g in group):
+                rel = [
+                    (sum(b[0] for b in bins), sum(b[1] for b in bins), sum(b[2] for b in bins))
+                    for bins in zip(*(g.reliability for g in group), strict=True)
+                ]
+            out.append(
+                group[0].model_copy(
+                    update={"model_name": model, "metrics": metrics, "reliability": rel}
+                )
+            )
+    return out, seeded
+
+
+def _seed_table(seeded: dict[str, dict[int, list[Any]]]) -> list[str]:
+    if not seeded:
+        return []
+    out = [
+        "",
+        "Seed spread: each learned model's mean new-burn IoU over test fires, per training seed "
+        "(the rows above average every scene over these seeds before bootstrapping fires):",
+        "",
+        "| model | seeds | mean | min | max | max - min |",
+        "|---|---|---|---|---|---|",
+    ]
+    for model in sorted(seeded):
+        vals = []
+        for rs in seeded[model].values():
+            per = fire_level_means(rs, "new_iou").get(rs[0].model_name, {})
+            if per:
+                vals.append(float(np.mean(list(per.values()))))
+        if vals:
+            out.append(
+                f"| {_base(model)} | {len(vals)} | {np.mean(vals):.3f} | {min(vals):.3f} | "
+                f"{max(vals):.3f} | {max(vals) - min(vals):.3f} |"
+            )
+    return out
+
+
 def _split_section(
     split: str, recs: list[Any], split_meta: dict[str, Any], runs: Path
 ) -> list[str]:
     out = [f"### Held-out {split}", ""]
+    recs, seeded = average_seeds(recs)
     train_f = split_meta["train_fires"]
     removed = len((split_meta.get("buffer") or {}).get("removed_from_train", []))
     scenes = {r.scene_id for r in recs}
@@ -96,6 +174,7 @@ def _split_section(
         "2,000 bootstrap resamples of test fires."
     )
     out.append("")
+    out += _seed_table(seeded)
     out += _rq(recs, split)
     out += _regimes(recs, split)
     out += _training(runs / split)
@@ -228,6 +307,8 @@ def _rq(recs: list[Any], split: str) -> list[str]:
         f"3. Physics vs learned, and hybrid: pyretechnics vs U-Net+Prithvi: {d('pyretechnics', 'unet_prithvi' + s)}; "
         f"ELMFIRE vs U-Net+Prithvi: {d('elmfire', 'unet_prithvi' + s)}; FARSITE vs U-Net+Prithvi: {d('farsite', 'unet_prithvi' + s)}; "
         f"hybrid vs U-Net+Prithvi: {d('hybrid' + s, 'unet_prithvi' + s)}; hybrid vs pyretechnics: {d('hybrid' + s, 'pyretechnics')}.",
+        f"4. Per-modality fusion vs early fusion (same trunk): fusion vs U-Net: {d('fusion' + s, 'unet' + s)}; "
+        f"fusion vs U-Net, with optical: {d('fusion_optical' + s, 'unet_optical' + s)}.",
         "",
     ]
 
@@ -296,7 +377,7 @@ def write_results(
     for split in splits:
         rec_path = data / "evaluations" / f"exp_{split}" / "records.jsonl"
         if rec_path.exists():
-            split_recs = read_records(rec_path)
+            split_recs, _ = average_seeds(read_records(rec_path))
             nn = {r.model_name for r in split_recs if r.model_family.value in ("learned", "hybrid")}
             per = fire_level_means(split_recs, "new_iou")
             best = max(
@@ -320,7 +401,8 @@ def write_results(
         "- **Physics inputs:** physics models use dry-season moisture scenarios (dead 100 h from gridMET) and are not calibrated per fire. LANDFIRE LF2016 predates 2017–2021 disturbances (partly covered by the fire-history layer).",
         "- **Prithvi scale:** Prithvi was pre-trained at 30 m HLS; this experiment feeds 60 m Sentinel-2 reflectance, frozen, through 16 train-fitted PCA components.",
         "- **Sample size:** the dataset is small (tens of fires). The CIs are wide, and differences whose CI includes 0 should not be read as effects.",
-        "- **Reproducibility:** training used Apple MPS, which is fast but not bitwise reproducible. CPU runs are reproducible (tested).",
+        "- **Reproducibility:** GPU training (CUDA, Apple MPS) is fast but not bitwise reproducible; CPU runs are (tested). "
+        "Single-seed learned results moved by up to ±0.03 new-burn IoU between runs, so learned models are compared on seed-averaged predictions where several seeds exist.",
         "",
     ]
     out.write_text("\n".join(lines))

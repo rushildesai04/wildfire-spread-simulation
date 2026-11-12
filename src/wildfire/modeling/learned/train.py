@@ -39,6 +39,7 @@ from wildfire.modeling.learned.features import (
     feature_tokens_path,
     jepa_dir,
 )
+from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.networks import build_network, pad_to_multiple, required_multiple
 from wildfire.modeling.tensors import (
     NormalizationStats,
@@ -53,7 +54,7 @@ log = logging.getLogger(__name__)
 class TrainConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    architecture: Literal["unet", "pixel_logistic"] = "unet"
+    architecture: Literal["unet", "pixel_logistic", "fusion"] = "unet"
     horizon_h: float = Field(gt=0)
     target_layer: str | None = None
     epochs: int = Field(default=20, ge=1, le=1000)
@@ -66,6 +67,8 @@ class TrainConfig(BaseModel):
     unet_depth: int = Field(default=3, ge=1, le=5)
     val_fire_fraction: float = Field(default=0.2, ge=0, lt=1)
     max_pos_weight: float = Field(default=50.0, ge=1)
+    modality_dropout: float = Field(default=0.0, ge=0, lt=1)
+    """fusion only: probability of hiding each modality from a training sample."""
     seed: int = 0
     device: Literal["cpu", "mps", "cuda", "auto"] = "cpu"
     extra_features: tuple[FeatureSpec, ...] = ()
@@ -266,7 +269,15 @@ def train(
     pos_weight = float(np.clip(neg / pos, 1.0, cfg.max_pos_weight)) if pos > 0 else 1.0
     device = _device(cfg.device)
     in_ch = fit[0].x.shape[0]
-    net = build_network(cfg.architecture, in_ch, cfg.unet_base, cfg.unet_depth).to(device)
+    layout: ModalityLayout | None = None
+    if cfg.architecture == "fusion":
+        if not spec.modalities:
+            raise ValueError("architecture 'fusion' needs a tensor spec with 'modalities'")
+        layout = ModalityLayout.from_spec(spec, norm.names, extra_names)
+        log.info("fusion modalities: %s (weather FiLM: %s)", layout.names, bool(layout.weather))
+    net = build_network(
+        cfg.architecture, in_ch, cfg.unet_base, cfg.unet_depth, layout, cfg.modality_dropout
+    ).to(device)
     multiple = required_multiple(cfg.architecture, cfg.unet_depth)
     size = cfg.patch_size + (-cfg.patch_size) % multiple
     opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
@@ -313,6 +324,7 @@ def train(
         "extra_channels": extra_names,
         "feature_root": str(data_root),
         "in_channels": in_ch,
+        "modality_layout": layout.to_dict() if layout is not None else None,
         "pos_weight": pos_weight,
         "fit_scenes": [e.scene_id for e in fit_entries],
         "val_scenes": [e.scene_id for e in val_entries],

@@ -6,6 +6,7 @@
 #
 #   sbatch scripts/hpc/train.sbatch
 #   sbatch --export=ALL,STEPS="train spread evaluate report" scripts/hpc/train.sbatch
+#   sbatch --export=ALL,STEPS="train evaluate report",SEEDS="0 1 2 3 4" scripts/hpc/train.sbatch
 #SBATCH --job-name=wf-train
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -19,4 +20,5 @@ export HF_HUB_OFFLINE=1
 
 nvidia-smi || true
 # shellcheck disable=SC2086
-python scripts/run_experiment.py --steps ${STEPS:-features train spread evaluate report}
+python scripts/run_experiment.py --steps ${STEPS:-features train spread evaluate report} \
+  --seeds ${SEEDS:-0}

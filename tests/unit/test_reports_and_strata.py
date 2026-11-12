@@ -114,3 +114,41 @@ def test_bootstrap_resamples_fires_and_pairs_models() -> None:
     b = rows["better"]
     assert b["diff"] == pytest.approx(0.115) and b["diff_ci_low"] > 0 and b["p_diff_gt_0"] == 1.0
     assert b["ci_low"] <= b["mean"] <= b["ci_high"]
+
+
+def test_results_average_seeds_per_scene() -> None:
+    import sys
+
+    from tests.conftest import REPO
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import average_seeds
+
+    def r(model: str, scene: str, iou: float | None) -> EvaluationRecord:
+        base = _rec(model, iou, 1.0, [(2, 1.0, 1.0)])
+        return base.model_copy(update={"scene_id": scene})
+
+    recs = [
+        r("unet-fire", "a", 0.2),
+        r("unet_s1-fire", "a", 0.4),
+        r("unet_s2-fire", "a", None),  # undefined for one seed: mean of the others
+        r("unet-fire", "b", 0.1),
+        r("unet_s1-fire", "b", 0.3),
+        r("unet_s2-fire", "b", 0.2),
+        r("front_logistic_phys-fire", "a", 0.5),  # no seed suffix: passed through
+        r("persistence_buf480m", "a", 0.0),
+    ]
+    out, seeded = average_seeds(recs)
+    got = {(x.model_name, x.scene_id): x for x in out}
+    assert set(got) == {
+        ("unet-fire", "a"),
+        ("unet-fire", "b"),
+        ("front_logistic_phys-fire", "a"),
+        ("persistence_buf480m", "a"),
+    }
+    assert got[("unet-fire", "a")].metrics["iou"] == pytest.approx(0.3)
+    assert got[("unet-fire", "b")].metrics["iou"] == pytest.approx(0.2)
+    assert got[("unet-fire", "a")].reliability == [(6, 3.0, 3.0)]  # bins pooled over seeds
+    assert set(seeded) == {"unet-fire"} and sorted(seeded["unet-fire"]) == [0, 1, 2]
+    with pytest.raises(ValueError, match="different scenes"):
+        average_seeds([*recs, r("unet_s1-fire", "c", 0.1)])

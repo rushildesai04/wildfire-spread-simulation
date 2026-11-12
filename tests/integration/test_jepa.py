@@ -20,13 +20,13 @@ from wildfire.data.dataset_builder import build_dataset  # noqa: E402
 from wildfire.modeling.learned.features import FeatureSpec, jepa_dir  # noqa: E402
 from wildfire.modeling.learned.jepa import (  # noqa: E402
     JEPAConfig,
-    ModalityLayout,
     MultimodalTokenizer,
     extract_features,
     masked_prediction_loss,
     pretrain,
     sample_masks,
 )
+from wildfire.modeling.learned.layout import ModalityLayout  # noqa: E402
 from wildfire.modeling.learned.train import LeakageError, TrainConfig, train  # noqa: E402
 from wildfire.modeling.registry import create_model  # noqa: E402
 from wildfire.modeling.tensors import ChannelSpec, TensorSpec  # noqa: E402
