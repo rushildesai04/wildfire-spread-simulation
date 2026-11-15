@@ -27,6 +27,8 @@ class LearnedSceneModel:
     run_dir: Path
     name: str = "learned"
     family: ModelFamily = ModelFamily.LEARNED
+    drop: tuple[str, ...] = ()
+    """Fusion only: modalities hidden at inference (ablation without retraining)."""
     _net: torch.nn.Module | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -54,6 +56,14 @@ class LearnedSceneModel:
             torch.load(self.run_dir / "model.pt", map_location="cpu", weights_only=True)
         )
         self._net = net
+        if self.drop:
+            if self.architecture != "fusion":
+                raise ValueError("drop (modality ablation) needs a fusion model")
+            layout = self.run["modality_layout"]["names"]
+            unknown = set(self.drop) - set(layout)
+            if unknown:
+                raise ValueError(f"cannot drop {sorted(unknown)}; modalities are {layout}")
+            self.version = f"{self.version}-drop-{'-'.join(sorted(self.drop))}"
         if self.name == "learned":
             self.name = f"learned_{self.architecture}"
 
@@ -78,7 +88,7 @@ class LearnedSceneModel:
                 raise ValueError("extra feature channels differ from the trained model's")
             x = np.concatenate([x, ex])
         assert self._net is not None
-        prob = predict_full(self._net, x, self.multiple, torch.device("cpu"))
+        prob = predict_full(self._net, x, self.multiple, torch.device("cpu"), drop=self.drop)
         return SpatialPrediction(
             meta=PredictionMeta(
                 scene_id=inputs.spec.scene_id,
@@ -91,7 +101,11 @@ class LearnedSceneModel:
                 model_family=self.family,
                 grid=inputs.spec.grid,
                 inputs_used=tuple(dict.fromkeys(c.layer for c in self.spec.channels)),
-                params={"run_dir": self.run_dir.name, "architecture": self.architecture},
+                params={
+                    "run_dir": self.run_dir.name,
+                    "architecture": self.architecture,
+                    **({"drop": list(self.drop)} if self.drop else {}),
+                },
             ),
             values=np.clip(prob, 0.0, 1.0).astype(np.float32),
         )

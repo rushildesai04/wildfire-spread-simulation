@@ -181,11 +181,18 @@ def _masked_bce(
 
 
 @torch.no_grad()
-def predict_full(net: nn.Module, x: np.ndarray, multiple: int, device: torch.device) -> np.ndarray:
-    """Probability map (H, W) for one (C, H, W) array."""
+def predict_full(
+    net: nn.Module,
+    x: np.ndarray,
+    multiple: int,
+    device: torch.device,
+    drop: tuple[str, ...] = (),
+) -> np.ndarray:
+    """Probability map (H, W) for one (C, H, W) array; ``drop``: fusion modalities to hide."""
     net.eval()
     t, (h, w) = pad_to_multiple(torch.from_numpy(x)[None].to(device), multiple)
-    return torch.sigmoid(net(t))[0, 0, :h, :w].cpu().numpy().astype(np.float32)
+    logits = net(t, drop) if drop else net(t)
+    return torch.sigmoid(logits)[0, 0, :h, :w].cpu().numpy().astype(np.float32)
 
 
 def _evaluate(

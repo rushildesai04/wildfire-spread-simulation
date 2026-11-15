@@ -151,6 +151,22 @@ def test_fusion_train_predict_evaluate(ds: tuple[DataPaths, Path, Path], tmp_pat
     (rec,) = evaluate(scene, [pred], "fusion_smoke")
     assert rec.model_family.value == "learned"
 
+    # Inference-time ablation: hiding a modality changes the prediction and is recorded.
+    ablated = create_model("learned", run_dir=str(run), name="abl", drop=["terrain"])
+    p2 = ablated.predict(scene.inputs(), 24)
+    assert p2.meta.params["drop"] == ["terrain"] and "drop-terrain" in p2.meta.model_version
+    assert 0 <= float(p2.values.min()) <= float(p2.values.max()) <= 1
+    assert not np.array_equal(p2.values, pred.values)
+    with pytest.raises(ValueError, match="cannot drop"):
+        create_model("learned", run_dir=str(run), drop=["thermal"])
+
+
+def test_drop_needs_a_fusion_model(ds: tuple[DataPaths, Path, Path], tmp_path: Path) -> None:
+    paths, index, split = ds
+    run = train(index, paths.root, split, SPEC, _cfg(architecture="unet"), tmp_path / "unet")
+    with pytest.raises(ValueError, match="needs a fusion model"):
+        create_model("learned", run_dir=str(run), drop=["terrain"])
+
 
 def test_fusion_is_deterministic_on_cpu(ds: tuple[DataPaths, Path, Path], tmp_path: Path) -> None:
     paths, index, split = ds

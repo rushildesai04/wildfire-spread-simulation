@@ -36,12 +36,13 @@ def _external_physics(
     )
 
 
-def _learned(run_dir: str, name: str = "learned") -> WildfireModel:
+def _learned(run_dir: str, name: str = "learned", drop: list[str] | None = None) -> WildfireModel:
+    """Trained run directory; ``drop`` hides modalities of a fusion model (ablation)."""
     try:
         from wildfire.modeling.learned.model import LearnedSceneModel
     except ImportError as exc:  # torch is an optional extra
         raise RuntimeError('learned models need PyTorch: pip install -e ".[learn]"') from exc
-    return LearnedSceneModel(run_dir=Path(run_dir), name=name)
+    return LearnedSceneModel(run_dir=Path(run_dir), name=name, drop=tuple(drop or ()))
 
 
 def _spread(run_dir: str, name: str | None = None) -> WildfireModel:

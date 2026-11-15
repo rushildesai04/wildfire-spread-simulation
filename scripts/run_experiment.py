@@ -18,6 +18,8 @@ Steps
             every scene, train unet_jepa (tensor_optical + JEPA PCA; control: unet_optical).
             Not yet in evaluate/report: add "unet_jepa" to LEARNED once its runs exist
   evaluate  every model on the TEST scenes of each split (shared evaluation domain)
+  ablate    fusion models with one modality hidden at inference (every seed), evaluated
+            against the full model -> docs/ABLATIONS.md. CPU only.
   report    fire-bootstrap CIs, paired differences, regime breakdowns -> docs/RESULTS.md
 
 Every step skips work already done, so the script can be re-run after an interruption.
@@ -30,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -409,6 +412,74 @@ def step_evaluate() -> None:
         )
 
 
+ABLATE = ["fusion", "fusion_optical"]
+"""Fusion models whose modalities are hidden one at a time at inference (step ablate)."""
+
+
+def _ablation_runs(split: str) -> dict[str, tuple[Path, str]]:
+    """model name -> (run dir, modality to hide), for every ABLATE model, seed and modality."""
+    out: dict[str, tuple[Path, str]] = {}
+    for base in ABLATE:
+        for seed in SEEDS:
+            suffix = "" if seed == 0 else f"_s{seed}"
+            run = _run_dir(split, base + suffix)
+            layout = json.loads((run / "run.json").read_text())["modality_layout"]
+            for m in layout["names"]:
+                out[f"{base}_drop_{m}{suffix}-{split}"] = (run, m)
+    return out
+
+
+def step_ablate() -> None:
+    import yaml
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import REF, write_ablations
+
+    for split, split_path in SPLITS.items():
+        test = json.loads(split_path.read_text())["test"]
+        runs = _ablation_runs(split)
+        for name, (run, modality) in runs.items():
+            cfg = DATA / "logs" / f"ablate_{name}.yaml"
+            cfg.write_text(yaml.safe_dump({"run_dir": str(run), "name": name, "drop": [modality]}))
+            _model_cli(
+                [
+                    "predict-index",
+                    "--index",
+                    str(INDEX),
+                    "--horizon-h",
+                    str(HORIZON),
+                    "--model",
+                    "learned",
+                    "--model-config",
+                    str(cfg),
+                    "--scenes",
+                    *test,
+                ]
+            )
+        full = [f"{n}-{split}" for n in _learned_runs() if re.sub(r"_s\d+$", "", n) in ABLATE]
+        exp = DATA / "evaluations" / f"exp_ablate_{split}"
+        (exp / "records.jsonl").unlink(missing_ok=True)
+        _eval_cli(
+            [
+                "evaluate-split",
+                "--index",
+                str(INDEX),
+                "--split",
+                str(split_path),
+                "--models",
+                REF,
+                *full,
+                *runs,
+                "--horizon-h",
+                str(HORIZON),
+                "--experiment-id",
+                f"exp_ablate_{split}",
+                "--require-current-fire",
+            ]
+        )
+    write_ablations(DATA, SPLITS, ABLATE, REPO / "docs" / "ABLATIONS.md")
+
+
 def step_report() -> None:
     sys.path.insert(0, str(REPO / "scripts"))
     from make_results import write_results
@@ -425,6 +496,7 @@ STEPS = {
     "spread": step_spread,
     "jepa": step_jepa,
     "evaluate": step_evaluate,
+    "ablate": step_ablate,
     "report": step_report,
 }
 

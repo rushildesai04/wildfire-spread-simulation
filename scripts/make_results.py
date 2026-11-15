@@ -412,3 +412,64 @@ def write_results(
         "",
     ]
     out.write_text("\n".join(lines))
+
+
+def write_ablations(data: Path, splits: dict[str, Path], bases: list[str], out: Path) -> None:
+    """docs/ABLATIONS.md: each fusion model with one modality hidden vs the full model."""
+    lines = [
+        "# Modality ablations (fusion, inference-time)",
+        "",
+        f"Generated {datetime.now(UTC):%Y-%m-%d %H:%M} UTC by `scripts/run_experiment.py --steps ablate`.",
+        "",
+        "Each trained fusion model is re-run on the test scenes with one modality hidden: the "
+        "modality gets zero weight in the per-pixel fusion softmax, as if its data were missing. "
+        "Models were trained with modality dropout (0.2), so a hidden modality is a situation "
+        "they have seen. Every scene is averaged over the training seeds first; Δ is the paired "
+        "difference to the same full model over test fires, with a 95 % fire-bootstrap CI.",
+        "",
+        "This measures how much the trained model **relies** on a modality. It is not the "
+        "modality's information value: a model retrained without it may compensate from the "
+        "others (retraining ablation, not run here).",
+        "",
+    ]
+    for split in splits:
+        rec_path = data / "evaluations" / f"exp_ablate_{split}" / "records.jsonl"
+        if not rec_path.exists():
+            lines += [f"## Held-out {split}", "", "(not evaluated)", ""]
+            continue
+        recs, seeded = average_seeds(read_records(rec_path))
+        lines += [f"## Held-out {split}", ""]
+        for base in bases:
+            full = f"{base}-{split}"
+            n_seeds = len(seeded.get(full, {0: []}))
+            boot = {
+                m: {r["model_name"]: r for r in bootstrap_by_fire(recs, m, baseline=full)}
+                for m in ("new_iou", "far_iou")
+            }
+            if full not in boot["new_iou"]:
+                continue
+            f_row = boot["new_iou"][full]
+            lines += [
+                f"### `{base}` ({n_seeds} seed(s); full model new-burn IoU {_ci(f_row)})",
+                "",
+                "| modality hidden | new-burn IoU | Δ new-burn IoU vs full | far-front IoU Δ |",
+                "|---|---|---|---|",
+            ]
+            prefix = f"{base}_drop_"
+            drops = sorted(
+                (m for m in boot["new_iou"] if m.startswith(prefix) and m.endswith(f"-{split}")),
+                key=lambda m: boot["new_iou"][m].get("diff", 0.0),
+            )
+            for m in drops:
+                modality = m[len(prefix) : -len(f"-{split}")]
+                far = boot["far_iou"].get(m, {})
+                far_d = (
+                    f"{far['diff']:+.3f} [{far['diff_ci_low']:+.3f}, {far['diff_ci_high']:+.3f}]"
+                    if "diff" in far
+                    else "n/a"
+                )
+                lines.append(
+                    f"| {modality} | {_ci(boot['new_iou'][m])} | {_sig(boot['new_iou'][m])} | {far_d} |"
+                )
+            lines.append("")
+    out.write_text("\n".join(lines))
