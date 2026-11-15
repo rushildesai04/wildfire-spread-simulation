@@ -1,0 +1,311 @@
+# Large wildfires outside California, 2020 (one `python -m wildfire.data fire-catalog` query per
+# western state, same rules as experiment_ca_2020.yaml). Fires are built via scripts/hpc/make_parts.py.
+dataset:
+  name: west_2020
+template: experiment_template.yaml
+fires:
+- fire_id: 2020-AZCNF-000413
+  region: SWCC
+  ecosystem: null
+  bbox:
+  - -111.03267
+  - 32.2923
+  - -110.81993
+  - 32.47318
+  as_of:
+    start: '2020-06-09T00:00:00Z'
+    end: '2020-06-18T05:05:00Z'
+    step_hours: 48.0
+- fire_id: 2020-AZKNF-000359
+  region: SWCC
+  ecosystem: null
+  bbox:
+  - -112.46143
+  - 36.53715
+  - -112.23757
+  - 36.71803
+  as_of:
+    start: '2020-06-11T00:00:00Z'
+    end: '2020-06-20T22:24:00Z'
+    step_hours: 48.0
+- fire_id: 2020-AZTNF-001581
+  region: SWCC
+  ecosystem: null
+  bbox:
+  - -111.6578
+  - 33.5453
+  - -111.442
+  - 33.72618
+  as_of:
+    start: '2020-06-16T00:00:00Z'
+    end: '2020-06-25T20:45:00Z'
+    step_hours: 48.0
+- fire_id: 2020-UTSCS-200223
+  region: GBCC
+  ecosystem: null
+  bbox:
+  - -112.43277
+  - 39.31861
+  - -112.20023
+  - 39.49949
+  as_of:
+    start: '2020-06-29T00:00:00Z'
+    end: '2020-07-08T22:04:00Z'
+    step_hours: 48.0
+- fire_id: 2020-NVELD-040076
+  region: GBCC
+  ecosystem: null
+  bbox:
+  - -114.71387
+  - 37.08461
+  - -114.48839
+  - 37.26549
+  as_of:
+    start: '2020-07-11T00:00:00Z'
+    end: '2020-07-14T23:30:00Z'
+    step_hours: 48.0
+- fire_id: 2020-COGRD-000307
+  region: RMCC
+  ecosystem: null
+  bbox:
+  - -108.65809
+  - 39.21156
+  - -108.42591
+  - 39.39244
+  as_of:
+    start: '2020-08-03T00:00:00Z'
+    end: '2020-08-12T23:16:00Z'
+    step_hours: 48.0
+- fire_id: 2020-COARF-000636
+  region: RMCC
+  ecosystem: null
+  bbox:
+  - -105.94059
+  - 40.38639
+  - -105.70441
+  - 40.56727
+  as_of:
+    start: '2020-08-16T00:00:00Z'
+    end: '2020-08-25T19:48:00Z'
+    step_hours: 48.0
+- fire_id: 2020-ORWIF-200299
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -122.39234
+  - 44.72639
+  - -122.13906
+  - 44.90727
+  as_of:
+    start: '2020-08-19T00:00:00Z'
+    end: '2020-08-28T18:18:00Z'
+    step_hours: 48.0
+- fire_id: 2020-ORVAD-000153
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -118.01667
+  - 43.71426
+  - -117.76773
+  - 43.89514
+  as_of:
+    start: '2020-08-19T00:00:00Z'
+    end: '2020-08-28T18:28:00Z'
+    step_hours: 48.0
+- fire_id: 2020-AZTNF-002510
+  region: SWCC
+  ecosystem: null
+  bbox:
+  - -110.80873
+  - 33.49316
+  - -110.59307
+  - 33.67404
+  as_of:
+    start: '2020-08-21T00:00:00Z'
+    end: '2020-08-30T01:11:00Z'
+    step_hours: 48.0
+- fire_id: 2020-UTASF-100340
+  region: GBCC
+  ecosystem: null
+  bbox:
+  - -110.82724
+  - 40.51592
+  - -110.5906
+  - 40.6968
+  as_of:
+    start: '2020-08-24T00:00:00Z'
+    end: '2020-09-02T16:35:00Z'
+    step_hours: 48.0
+- fire_id: 2020-WASES-000565
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -120.90284
+  - 46.75745
+  - -120.64016
+  - 46.93833
+  as_of:
+    start: '2020-09-03T00:00:00Z'
+    end: '2020-09-12T21:29:00Z'
+    step_hours: 48.0
+- fire_id: 2020-MTLG50-000347
+  region: NRCC
+  ecosystem: null
+  bbox:
+  - -107.08398
+  - 47.33383
+  - -106.81842
+  - 47.51471
+  as_of:
+    start: '2020-09-05T00:00:00Z'
+    end: '2020-09-06T17:05:00Z'
+    step_hours: 48.0
+- fire_id: 2020-IDPAF-000570
+  region: GBCC
+  ecosystem: null
+  bbox:
+  - -117.03256
+  - 44.68959
+  - -116.77944
+  - 44.87047
+  as_of:
+    start: '2020-09-10T00:00:00Z'
+    end: '2020-09-19T20:34:00Z'
+    step_hours: 48.0
+- fire_id: 2020-WACOA-200130
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -119.62778
+  - 48.22622
+  - -119.35762
+  - 48.4071
+  as_of:
+    start: '2020-09-10T00:00:00Z'
+    end: '2020-09-19T04:42:00Z'
+    step_hours: 48.0
+- fire_id: 2020-WAWFS-000594
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -120.08207
+  - 47.64529
+  - -119.81493
+  - 47.82617
+  as_of:
+    start: '2020-09-10T00:00:00Z'
+    end: '2020-09-19T10:39:00Z'
+    step_hours: 48.0
+- fire_id: 2020-WANES-002144
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -118.40737
+  - 47.64742
+  - -118.14023
+  - 47.8283
+  as_of:
+    start: '2020-09-10T00:00:00Z'
+    end: '2020-09-19T17:26:00Z'
+    step_hours: 48.0
+- fire_id: 2020-ORWIF-200430
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -122.35724
+  - 44.0804
+  - -122.10676
+  - 44.26128
+  as_of:
+    start: '2020-09-11T00:00:00Z'
+    end: '2020-09-20T03:17:00Z'
+    step_hours: 48.0
+- fire_id: 2020-ORFWF-200406
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -120.70184
+  - 42.4583
+  - -120.45796
+  - 42.63918
+  as_of:
+    start: '2020-09-11T00:00:00Z'
+    end: '2020-09-20T05:38:00Z'
+    step_hours: 48.0
+- fire_id: 2020-ORMHF-000859
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -122.18541
+  - 44.94238
+  - -121.93119
+  - 45.12326
+  as_of:
+    start: '2020-09-11T00:00:00Z'
+    end: '2020-09-20T08:54:00Z'
+    step_hours: 48.0
+- fire_id: 2020-ORUPF-000436
+  region: NWCC
+  ecosystem: null
+  bbox:
+  - -122.92952
+  - 43.25486
+  - -122.68248
+  - 43.43574
+  as_of:
+    start: '2020-09-11T00:00:00Z'
+    end: '2020-09-20T14:37:00Z'
+    step_hours: 48.0
+- fire_id: 2020-IDSTF-000351
+  region: GBCC
+  ecosystem: null
+  bbox:
+  - -114.29427
+  - 42.00732
+  - -114.05213
+  - 42.1882
+  as_of:
+    start: '2020-09-15T00:00:00Z'
+    end: '2020-09-24T23:19:00Z'
+    step_hours: 48.0
+- fire_id: 2020-WYMRF-200752
+  region: RMCC
+  ecosystem: null
+  bbox:
+  - -106.5867
+  - 41.0626
+  - -106.3481
+  - 41.24348
+  as_of:
+    start: '2020-09-20T00:00:00Z'
+    end: '2020-09-29T21:05:00Z'
+    step_hours: 48.0
+- fire_id: 2020-WYMRF-000408
+  region: RMCC
+  ecosystem: null
+  bbox:
+  - -106.35632
+  - 40.1125
+  - -106.12108
+  - 40.29338
+  as_of:
+    start: '2020-10-17T00:00:00Z'
+    end: '2020-10-26T18:26:00Z'
+    step_hours: 48.0
+_catalog:
+  source: https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Interagency_Perimeters/FeatureServer/0/query
+  retrieved_at: '2026-11-15T05:11:45.525408+00:00'
+  selection:
+    states:
+    - US-AZ
+    - US-CO
+    - US-ID
+    - US-MT
+    - US-NV
+    - US-OR
+    - US-UT
+    - US-WA
+    - US-WY
+    year: 2020
+    min_final_acres: 40000.0
+  box: 20.0 km square centred on point of origin (not on final perimeter)

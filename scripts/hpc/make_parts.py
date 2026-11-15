@@ -1,9 +1,10 @@
 """Split the experiment dataset configs into one build-dataset config per fire.
 
-    python scripts/hpc/make_parts.py                 # configs/experiment_ca_20*.yaml
+    python scripts/hpc/make_parts.py                 # configs/experiment_{ca,west}_20*.yaml
     python scripts/hpc/make_parts.py --configs configs/experiment_ca_2021.yaml
 
-Writes data/logs/parts/ca_partNN.yaml (dataset name ca_partNN, one fire each) so a Slurm
+Writes data/logs/parts/ca_partNN.yaml (dataset name ca_partNN, one fire each; the "ca_" prefix
+is historical, parts 25+ are fires outside California) so a Slurm
 array task can build one fire. Each part has its own index, so tasks never write the same
 file; the raw cache publishes files atomically. scripts/run_experiment.py --steps merge
 picks the parts up by their ca_part* dataset names.
@@ -26,7 +27,11 @@ def main() -> int:
         "--configs",
         nargs="+",
         type=Path,
-        default=sorted((REPO / "configs").glob("experiment_ca_20*.yaml")),
+        # California first, so its parts keep their numbers (ca_part00-24) as fires are added.
+        default=[
+            *sorted((REPO / "configs").glob("experiment_ca_20*.yaml")),
+            *sorted((REPO / "configs").glob("experiment_west_20*.yaml")),
+        ],
     )
     ap.add_argument("--out", type=Path, default=REPO / "data" / "logs" / "parts")
     args = ap.parse_args()
