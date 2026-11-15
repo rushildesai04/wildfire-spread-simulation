@@ -10,6 +10,9 @@ Inputs: a dataset index, a split JSON (from ``python -m wildfire.evaluation spli
   run; ``assert_not_fitted_on`` is checked against validation and test scenes.
 * Loss is masked to target-valid pixels; nothing outside the scene grid is fabricated.
 
+Training checkpoints every epoch (``checkpoint.py``); calling ``train`` again on an
+interrupted run directory resumes after the last finished epoch, bitwise identical on CPU.
+
 The run directory holds ``model.pt`` (state dict), ``run.json`` (config, channel names,
 scene/fire lists, per-epoch metrics, software versions, seed) and ``norm.json``.
 """
@@ -32,6 +35,12 @@ from wildfire import __version__
 from wildfire.core.dataset import DatasetEntry, read_index
 from wildfire.core.io import load_scene
 from wildfire.core.reproducibility import set_global_seed
+from wildfire.modeling.learned.checkpoint import (
+    clear_checkpoint,
+    fingerprint,
+    load_checkpoint,
+    save_checkpoint,
+)
 from wildfire.modeling.learned.features import (
     FeatureSpec,
     PrithviPCA,
@@ -286,8 +295,22 @@ def train(
     out_dir.mkdir(parents=True, exist_ok=True)
     history: list[dict[str, float | int | None]] = []
     best: float | None = None
-    t0 = time.monotonic()
-    for epoch in range(1, cfg.epochs + 1):
+    elapsed = 0.0
+    fp = fingerprint(
+        cfg.model_dump(mode="json"),
+        spec.model_dump(mode="json"),
+        sorted(train_ids),
+        sorted(test_ids),
+        [e.scene_id for e in fit_entries],
+    )
+    modules: dict[str, nn.Module] = {"net": net}
+    start = 1
+    resumed = load_checkpoint(out_dir, fp, modules, opt, rng)
+    if resumed is not None:
+        done, st = resumed
+        start, history, best, elapsed = done + 1, st["history"], st["best"], st["elapsed"]
+    t0 = time.monotonic() - elapsed
+    for epoch in range(start, cfg.epochs + 1):
         net.train()
         x, y, m = _patches(fit, cfg.patches_per_epoch, size, rng)
         losses = []
@@ -309,6 +332,15 @@ def train(
             best = float(score)
             torch.save(net.state_dict(), out_dir / "model.pt")
         log.info("epoch %d: %s", epoch, {k: v for k, v in rec.items() if k != "epoch"})
+        save_checkpoint(
+            out_dir,
+            fp,
+            epoch,
+            modules,
+            opt,
+            rng,
+            {"history": history, "best": best, "elapsed": time.monotonic() - t0},
+        )
     if not (out_dir / "model.pt").exists():  # validation never defined: keep last weights
         torch.save(net.state_dict(), out_dir / "model.pt")
 
@@ -337,5 +369,6 @@ def train(
         "train_seconds": round(time.monotonic() - t0, 2),
     }
     (out_dir / "run.json").write_text(json.dumps(run, indent=2))
+    clear_checkpoint(out_dir)
     log.info("run written to %s", out_dir)
     return out_dir

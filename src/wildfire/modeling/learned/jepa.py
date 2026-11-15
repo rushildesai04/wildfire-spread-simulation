@@ -28,6 +28,7 @@ normalisation is fitted on them, and ``run.json`` records them. ``extract_featur
 any of its validation or test scenes.
 
 Run directory: ``encoder.pt`` (context encoder state dict), ``norm.json``, ``run.json``.
+Pretraining checkpoints every epoch (``checkpoint.py``) and resumes when re-run.
 """
 
 from __future__ import annotations
@@ -51,6 +52,12 @@ from wildfire import __version__
 from wildfire.core.dataset import DatasetEntry, read_index
 from wildfire.core.io import load_scene
 from wildfire.core.reproducibility import set_global_seed
+from wildfire.modeling.learned.checkpoint import (
+    clear_checkpoint,
+    fingerprint,
+    load_checkpoint,
+    save_checkpoint,
+)
 from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.train import LeakageError, _device, split_train_val
 from wildfire.modeling.tensors import (
@@ -365,8 +372,26 @@ def pretrain(
     out_dir.mkdir(parents=True, exist_ok=True)
     history: list[dict[str, float | int]] = []
     step = 0
-    t0 = time.monotonic()
-    for epoch in range(1, cfg.epochs + 1):
+    elapsed = 0.0
+    ema = cfg.ema_start
+    fp = fingerprint(
+        cfg.model_dump(mode="json"),
+        spec.model_dump(mode="json"),
+        [e.scene_id for e in fit_entries],
+        sorted(test_ids),
+    )
+    modules: dict[str, nn.Module] = {
+        "encoder": encoder,
+        "target": target_enc,
+        "predictor": predictor,
+    }
+    start = 1
+    resumed = load_checkpoint(out_dir, fp, modules, opt, rng)
+    if resumed is not None:
+        done, st = resumed
+        start, history, step, elapsed = done + 1, st["history"], st["step"], st["elapsed"]
+    t0 = time.monotonic() - elapsed
+    for epoch in range(start, cfg.epochs + 1):
         encoder.train()
         predictor.train()
         crops = _random_crops(stacks, cfg.crops_per_epoch, cfg.crop, rng)
@@ -418,6 +443,15 @@ def pretrain(
             )
         history.append(rec)
         log.info("jepa epoch %d: %s", epoch, {k: v for k, v in rec.items() if k != "epoch"})
+        save_checkpoint(
+            out_dir,
+            fp,
+            epoch,
+            modules,
+            opt,
+            rng,
+            {"history": history, "step": step, "elapsed": time.monotonic() - t0},
+        )
 
     torch.save(encoder.state_dict(), out_dir / "encoder.pt")
     norm.save(out_dir / "norm.json")
@@ -438,6 +472,7 @@ def pretrain(
         "train_seconds": round(time.monotonic() - t0, 2),
     }
     (out_dir / "run.json").write_text(json.dumps(run, indent=2))
+    clear_checkpoint(out_dir)
     log.info("jepa run written to %s", out_dir)
     return out_dir
 

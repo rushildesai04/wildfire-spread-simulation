@@ -201,3 +201,33 @@ def test_modality_balanced_loss_counts_each_modality_equally() -> None:
     assert float(tok) == pytest.approx((3 * 0.5 + 2.5) / 4)
     _, absent = masked_prediction_loss(pred, target, selected & False, 2, "modality")
     assert torch.isnan(absent).all()
+
+
+def test_interrupted_pretraining_resumes_exactly(
+    ds: tuple[DataPaths, Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wildfire.modeling.learned import jepa as jepa_mod
+    from wildfire.modeling.learned.checkpoint import CHECKPOINT
+
+    paths, index, split = ds
+    cfg = CFG.model_copy(update={"epochs": 3})
+    ref = pretrain(index, paths.root, split, SPEC, cfg, tmp_path / "ref")
+
+    real, calls = jepa_mod._random_crops, []
+
+    def crash_on_third(*a: object, **k: object) -> object:
+        calls.append(1)
+        if len(calls) == 3:
+            raise KeyboardInterrupt  # job killed during epoch 3
+        return real(*a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(jepa_mod, "_random_crops", crash_on_third)
+    with pytest.raises(KeyboardInterrupt):
+        pretrain(index, paths.root, split, SPEC, cfg, tmp_path / "run")
+    assert (tmp_path / "run" / CHECKPOINT).exists()
+    monkeypatch.setattr(jepa_mod, "_random_crops", real)
+    run = pretrain(index, paths.root, split, SPEC, cfg, tmp_path / "run")
+    assert not (run / CHECKPOINT).exists()
+    assert (run / "encoder.pt").read_bytes() == (ref / "encoder.pt").read_bytes()
+    h = json.loads((run / "run.json").read_text())["history"]
+    assert h == json.loads((ref / "run.json").read_text())["history"]

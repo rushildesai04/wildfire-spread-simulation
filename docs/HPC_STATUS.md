@@ -1,6 +1,6 @@
 # HPC run status and next steps
 
-Last updated 2026-11-11. Update this file as steps complete.
+Last updated 2026-11-15. Update this file as steps complete.
 
 ## Cluster facts
 
@@ -26,27 +26,33 @@ Last updated 2026-11-11. Update this file as steps complete.
 5. Physics (job 27842, 1 h 06 min, 2026-11-10): merge, splits (held-out fire 70/40,
    held-out year 40/50 scenes), persistence, pyretechnics on all scenes, ELMFIRE and FARSITE
    on all 75 test scenes, zero failures. Peak memory about 350 MB.
+6. Training (job 29176, A100, 49 min) and the multi-seed run (job 30215, A100: 7 learned
+   models x seeds 0-4 x 2 splits, training 1 h 52 min; root cancelled it mid-evaluate), then
+   evaluate + report on CPU (job 31343, 12 min). `docs/RESULTS.md` is seed-averaged.
+   GPU used: about 5.9 of 300 GPU h (2.8 of it failed L4 boots).
 
-## GPU node boot failures
+## Cluster reliability
 
-- `g2-standard-12` nodes often never boot: Slurm requeues the job or cancels it as root on
-  a 10-minute clock, and the waiting time is still recorded in accounting. Training jobs
-  27843, 28092 and 28157 all died this way on 2026-11-10 (about 1.7 GPU h, no work done).
-- Log them with `bash scripts/hpc/boot_failures.sh` (reads `sacct` only; appends to
-  `data/logs/slurm/boot_failures.tsv`). Resubmit by hand; no auto-resubmit. If it persists,
-  send the TSV to NYU HPC support.
+- `g2-standard-12` (L4) nodes often never boot; `c12m85-a100-1` has booted first try so far.
+  Submit GPU jobs with `--no-requeue` so a failed boot costs one attempt (about 10 min).
+  `bash scripts/hpc/boot_failures.sh` logs failures to `data/logs/slurm/boot_failures.tsv`.
+- Nodes also die mid-job (`NODE_FAIL`, then `CANCELLED by 0` on a 10-minute clock), including
+  OOD interactive sessions after 30-70 min, even under full CPU load: VMs are taken away, not
+  idle-reclaimed, so a keep-alive does not help. Hence:
+  - training checkpoints every epoch and resumes exactly (`modeling/learned/checkpoint.py`);
+    rerun the same job to continue;
+  - prediction is resumable per scene; evaluation and report run on CPU
+    (`scripts/hpc/evaluate.sbatch`), since learned-model inference is CPU-only;
+  - in interactive sessions, run long commands detached (`setsid nohup ... &`) with logs
+    under `data/logs/`, and commit often.
 
 ## Next steps
 
-1. Training: `sbatch --partition=g2-standard-12 scripts/hpc/train.sbatch` (Prithvi
-   features, 5 learned models x 2 splits, spread baselines, `ours_ca`, evaluation, report).
-   Resubmitted 2026-11-11 as job 28474.
-2. Compare `git diff docs/RESULTS.md` with the committed results (Mac/MPS run at `db9eb90`).
-   GPU runs are not bitwise reproducible; for final numbers set `device: cpu` in
-   `configs/experiment/train_*.yaml`.
-3. JEPA: pretrain with `configs/experiment/jepa.yaml` (per-modality loss balance by default,
-   `loss_balance: token` for the old behaviour), then `train_unet_jepa.yaml`; about 1 GPU h.
-   Add `unet_jepa` to the report.
+1. JEPA: pretrain with `configs/experiment/jepa.yaml`, then `train_unet_jepa.yaml`
+   (`STEPS=jepa`, about 1 GPU h); add `unet_jepa` to `LEARNED` once its runs exist.
+2. Modality ablations (drop one modality at a time) for `fusion` and `unet`, both splits,
+   several seeds.
+3. Final numbers on CPU (`device: cpu`) for bitwise reproducibility, or keep seed averaging.
 
 ## After the baseline reproduction (research work, `docs/NEXT_STEPS.md` item 4 onwards)
 

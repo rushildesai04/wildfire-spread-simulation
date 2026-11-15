@@ -94,20 +94,26 @@ def _seed_table(seeded: dict[str, dict[int, list[Any]]]) -> list[str]:
         "Seed spread: each learned model's mean new-burn IoU over test fires, per training seed "
         "(the rows above average every scene over these seeds before bootstrapping fires):",
         "",
-        "| model | seeds | mean | min | max | max - min |",
-        "|---|---|---|---|---|---|",
+        "| model | seeds | fires | mean | min | max | max - min |",
+        "|---|---|---|---|---|---|---|",
     ]
     for model in sorted(seeded):
-        vals = []
-        for rs in seeded[model].values():
-            per = fire_level_means(rs, "new_iou").get(rs[0].model_name, {})
-            if per:
-                vals.append(float(np.mean(list(per.values()))))
-        if vals:
-            out.append(
-                f"| {_base(model)} | {len(vals)} | {np.mean(vals):.3f} | {min(vals):.3f} | "
-                f"{max(vals):.3f} | {max(vals) - min(vals):.3f} |"
-            )
+        pers = [
+            fire_level_means(rs, "new_iou").get(rs[0].model_name, {})
+            for rs in seeded[model].values()
+        ]
+        # Only fires every seed was scored on: a seed whose IoU is undefined on all of a
+        # fire's scenes (nothing predicted, nothing burned) would otherwise drop that fire.
+        common = set.intersection(*(set(p) for p in pers))
+        if not common:
+            continue
+        vals = [float(np.mean([p[f] for f in common])) for p in pers]
+        out.append(
+            f"| {_base(model)} | {len(vals)} | {len(common)} | {np.mean(vals):.3f} | "
+            f"{min(vals):.3f} | {max(vals):.3f} | {max(vals) - min(vals):.3f} |"
+        )
+    out.append("")
+    out.append("Per-seed means over the fires every seed of the model was scored on.")
     return out
 
 
