@@ -61,8 +61,10 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
    re-run with a 4 h timeout (34143, `data/logs/physics_farsite_long.yaml`).
 2. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100): done (5 h 31 min).
 3. STEPS="features train spread": 33653 lost its node after 27 min; resumed as 34142.
-4. 34144 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34142 + 34143).
-5. 34145 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34142).
+4. 34151 `train.sbatch` STEPS="jepa" (A100): trains fusion_jepa (pretraining, features and
+   unet_jepa already exist and are skipped).
+5. 34152 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34142 + 34143 + 34151).
+6. 34153 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34142 + 34151).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
