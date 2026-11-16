@@ -492,13 +492,24 @@ def load_encoder(
 
 @torch.no_grad()
 def scene_features(
-    encoder: JEPAEncoder, x: np.ndarray, cfg: JEPAConfig, device: torch.device
+    encoder: JEPAEncoder,
+    x: np.ndarray,
+    cfg: JEPAConfig,
+    device: torch.device,
+    hide: Sequence[str] = (),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-patch features (D, gh, gw) and validity (gh, gw) for one normalised (C, H, W).
 
     The scene is tiled into ``crop`` windows (the context size seen in pretraining); each
-    patch feature is the mean of its valid modality tokens' encoder outputs.
+    patch feature is the mean of its valid modality tokens' encoder outputs. ``hide``: token
+    modalities the encoder may not attend to and that are left out of the mean, as in
+    pretraining's modality drop (used to probe what the encoder infers about them).
     """
+    names = encoder.tokenizer.layout.names
+    unknown = set(hide) - set(names)
+    if unknown:
+        raise ValueError(f"cannot hide {sorted(unknown)}; modalities are {list(names)}")
+    shown = torch.tensor([n not in hide for n in names], device=device)
     _, h, w = x.shape
     ph, pw = -h % cfg.crop, -w % cfg.crop
     xp = np.pad(x, ((0, 0), (0, ph), (0, pw)))
@@ -511,6 +522,7 @@ def scene_features(
         for col in range(0, xp.shape[2], cfg.crop):
             tile = torch.from_numpy(xp[None, :, r : r + cfg.crop, col : col + cfg.crop]).to(device)
             tok, tv = encoder.tokens(tile)
+            tv = (tv.reshape(m, g * g) & shown[:, None]).reshape(1, m * g * g)
             z = encoder.encode(tok, tv).reshape(m, g * g, cfg.dim)
             v = tv.reshape(m, g * g)
             mean = (z * v[..., None]).sum(0) / v.sum(0).clamp(min=1)[:, None]

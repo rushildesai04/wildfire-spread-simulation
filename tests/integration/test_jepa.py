@@ -231,3 +231,25 @@ def test_interrupted_pretraining_resumes_exactly(
     assert (run / "encoder.pt").read_bytes() == (ref / "encoder.pt").read_bytes()
     h = json.loads((run / "run.json").read_text())["history"]
     assert h == json.loads((ref / "run.json").read_text())["history"]
+
+
+def test_scene_features_can_hide_a_modality(
+    ds: tuple[DataPaths, Path, Path], tmp_path: Path
+) -> None:
+    from wildfire.modeling.learned.jepa import load_encoder, scene_features
+    from wildfire.modeling.tensors import stack_inputs
+
+    paths, index, split = ds
+    run = pretrain(index, paths.root, split, SPEC, CFG, tmp_path / "jepa")
+    encoder, spec, norm, _ = load_encoder(run)
+    e = read_index(index)[0]
+    x = stack_inputs(load_scene(paths.root / e.scene_dir).inputs(), spec, norm).x
+    dev = torch.device("cpu")
+    full, v_full = scene_features(encoder, x, CFG, dev)
+    again, _ = scene_features(encoder, x, CFG, dev, hide=())
+    assert np.array_equal(full, again)  # default unchanged
+    hidden, v_hidden = scene_features(encoder, x, CFG, dev, hide=["fuels"])
+    assert not np.allclose(full, hidden) and np.isfinite(hidden).all()
+    assert not (v_hidden & ~v_full).any()
+    with pytest.raises(ValueError, match="cannot hide"):
+        scene_features(encoder, x, CFG, dev, hide=["thermal"])
