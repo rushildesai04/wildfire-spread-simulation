@@ -53,11 +53,13 @@ Last updated 2026-11-15. Update this file as steps complete.
 features, per-split predictions) moved to `data/archive/2026-11-16_25fires/`; persistence and
 physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jobs.txt`):
 
-1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict.
-2. 33653 `train.sbatch` STEPS="features train spread" SEEDS="0 1 2 3 4" (A100, afterok 1).
-3. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100, afterok 1).
-4. 33655 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 2+3) -> docs/RESULTS.md.
-5. 33656 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 2) -> docs/ABLATIONS.md.
+1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict. Done
+   (2 h 07 min); one FARSITE scene (2020-ORFWF-200406__20200915) timed out at 1 h and is
+   re-run with a 4 h timeout (34133, `data/logs/physics_farsite_long.yaml`).
+2. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100): done (5 h 31 min).
+3. 33653 STEPS="features train spread": node lost after 27 min; resumed as 34134.
+4. 34135 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34134 + 34133).
+5. 34136 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34134).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
