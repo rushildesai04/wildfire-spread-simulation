@@ -36,6 +36,9 @@ Last updated 2026-11-15. Update this file as steps complete.
 - `g2-standard-12` (L4) nodes often never boot; `c12m85-a100-1` has booted first try so far.
   Submit GPU jobs with `--no-requeue` so a failed boot costs one attempt (about 10 min).
   `bash scripts/hpc/boot_failures.sh` logs failures to `data/logs/slurm/boot_failures.tsv`.
+- Jobs held with "user env retrieval failed requeued held": OOD sessions export
+  `SLURM_GET_USER_ENV=1`, which sbatch passes on; `site.sh` now unsets it (source it first).
+  Held jobs cannot be released by users: `scancel` and resubmit.
 - Nodes also die mid-job (`NODE_FAIL`, then `CANCELLED by 0` on a 10-minute clock), including
   OOD interactive sessions after 30-70 min, even under full CPU load: VMs are taken away, not
   idle-reclaimed, so a keep-alive does not help. Hence:
@@ -55,11 +58,11 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
 
 1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict. Done
    (2 h 07 min); one FARSITE scene (2020-ORFWF-200406__20200915) timed out at 1 h and is
-   re-run with a 4 h timeout (34138, `data/logs/physics_farsite_long.yaml`).
+   re-run with a 4 h timeout (34143, `data/logs/physics_farsite_long.yaml`).
 2. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100): done (5 h 31 min).
-3. 33653 STEPS="features train spread": node lost after 27 min; resumed as 34134.
-4. 34139 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34134 + 34138).
-5. 34136 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34134).
+3. STEPS="features train spread": 33653 lost its node after 27 min; resumed as 34142.
+4. 34144 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34142 + 34143).
+5. 34145 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34142).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.

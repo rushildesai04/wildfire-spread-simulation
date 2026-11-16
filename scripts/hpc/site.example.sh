@@ -20,3 +20,8 @@ export HPC_MODULES=""
 # Large caches go to scratch, not $HOME.
 export UV_CACHE_DIR="${SCRATCH:-/scratch/$USER}/.cache/uv"
 export HF_HOME="${SCRATCH:-/scratch/$USER}/.cache/huggingface"
+
+# OOD interactive sessions export SLURM_GET_USER_ENV=1; sbatch passes it to every job, and the
+# node then times out loading the login environment ("user env retrieval failed requeued
+# held"). Jobs set up their own environment via env.sh, so never inherit it.
+unset SLURM_GET_USER_ENV
