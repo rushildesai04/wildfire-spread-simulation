@@ -46,13 +46,21 @@ Last updated 2026-11-15. Update this file as steps complete.
   - in interactive sessions, run long commands detached (`setsid nohup ... &`) with logs
     under `data/logs/`, and commit often.
 
-## Next steps
+## In progress: re-run on 70 fires (queued 2026-11-16)
 
-1. JEPA: pretrain with `configs/experiment/jepa.yaml`, then `train_unet_jepa.yaml`
-   (`STEPS=jepa`, about 1 GPU h); add `unet_jepa` to `LEARNED` once its runs exist.
-2. Modality ablations (drop one modality at a time) for `fusion` and `unet`, both splits,
-   several seeds.
-3. Final numbers on CPU (`device: cpu`) for bitwise reproducibility, or keep seed averaging.
+45 non-California fires added (`configs/experiment_west_*.yaml`, 218 scenes, all ok); total
+70 fires / ~343 scenes, 7 GACCs. Old split-dependent outputs (runs, evaluations, splits, JEPA
+features, per-split predictions) moved to `data/archive/2026-11-16_25fires/`; persistence and
+physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jobs.txt`):
+
+1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict.
+2. 33653 `train.sbatch` STEPS="features train spread" SEEDS="0 1 2 3 4" (A100, afterok 1).
+3. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100, afterok 1).
+4. 33655 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 2+3) -> docs/RESULTS.md.
+5. 33656 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 2) -> docs/ABLATIONS.md.
+
+Every step is resumable: if a node dies, resubmit the same command (without the
+dependency) and later jobs with a new dependency.
 
 ## After the baseline reproduction (research work, `docs/NEXT_STEPS.md` item 4 onwards)
 
