@@ -60,13 +60,13 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
 
 1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict. Done
    (2 h 07 min); one FARSITE scene (2020-ORFWF-200406__20200915) timed out at 1 h and is
-   re-run with a 4 h timeout (34143, `data/logs/physics_farsite_long.yaml`).
+   re-run with a 4 h timeout (34255; config also sets the wrapper's WILDFIRE_FARSITE_TIMEOUT_S; `data/logs/physics_farsite_long.yaml`).
 2. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100): done (5 h 31 min).
 3. STEPS="features train spread": 33653 lost its node after 27 min; 34142 was held at
    launch; resumed as 34204.
 4. 34151 `train.sbatch` STEPS="jepa" (A100): trains fusion_jepa (pretraining, features and
    unet_jepa already exist and are skipped).
-5. 34205 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34204 + 34143 + 34151).
+5. 34256 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34204 + 34255 + 34151).
 6. 34206 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34204 + 34151).
 7. 34208 -> 34209 `scripts/probe_jepa.py` (CPU): JEPA linear probe -> docs/JEPA_PROBE.md.
 
