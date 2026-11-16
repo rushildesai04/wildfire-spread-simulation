@@ -319,7 +319,8 @@ def _rq(recs: list[Any], split: str) -> list[str]:
         f"4. Per-modality fusion vs early fusion (same trunk): fusion vs U-Net: {d('fusion' + s, 'unet' + s)}; "
         f"fusion vs U-Net, with optical: {d('fusion_optical' + s, 'unet_optical' + s)}.",
         f"5. Our self-supervised multimodal encoder (JEPA) features: U-Net+JEPA vs U-Net with optical: {d('unet_jepa' + s, 'unet_optical' + s)}; "
-        f"U-Net+JEPA vs U-Net+Prithvi: {d('unet_jepa' + s, 'unet_prithvi' + s)}.",
+        f"U-Net+JEPA vs U-Net+Prithvi: {d('unet_jepa' + s, 'unet_prithvi' + s)}; "
+        f"fusion+JEPA vs fusion with optical: {d('fusion_jepa' + s, 'fusion_optical' + s)}.",
         "",
     ]
 

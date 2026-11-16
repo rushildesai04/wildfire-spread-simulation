@@ -322,19 +322,27 @@ def step_spread() -> None:
             )
 
 
+JEPA_LEARNED = {"unet_jepa": "train_unet_jepa", "fusion_jepa": "train_fusion_jepa"}
+"""Downstream models on JEPA features (trained by step jepa; tensor_optical + JEPA PCA)."""
+
+
 def _jepa_runs() -> list[str]:
-    """unet_jepa run names (trained by step jepa, one JEPA pretraining per seed)."""
-    return ["unet_jepa" if seed == 0 else f"unet_jepa_s{seed}" for seed in SEEDS]
+    """Run names of the JEPA_LEARNED models for every seed."""
+    return [n if seed == 0 else f"{n}_s{seed}" for n in JEPA_LEARNED for seed in SEEDS]
 
 
 def step_jepa() -> None:
     """Per split and seed: pretrain JEPA (same seed, hence the same validation fires as the
-    downstream run, which the leakage check requires), extract features, train unet_jepa."""
+    downstream run, which the leakage check requires), extract features, train every
+    JEPA_LEARNED model (unet_jepa, fusion_jepa)."""
     import yaml
 
     from wildfire.core.dataset import read_index
 
-    template = yaml.safe_load((CFG / "experiment" / "train_unet_jepa.yaml").read_text())
+    templates = {
+        name: yaml.safe_load((CFG / "experiment" / f"{cfg}.yaml").read_text())
+        for name, cfg in JEPA_LEARNED.items()
+    }
     jepa_cfg = yaml.safe_load((CFG / "experiment" / "jepa.yaml").read_text())
     n = len(read_index(INDEX))
     for split, split_path in SPLITS.items():
@@ -374,32 +382,33 @@ def step_jepa() -> None:
                         feats_name,
                     ]
                 )
-            unet = _run_dir(split, "unet_jepa" + suffix)
-            if (unet / "run.json").exists():
-                log.info("train %s/unet_jepa%s: already done", split, suffix)
-                continue
-            train_cfg = {**template, "seed": seed}
-            train_cfg["extra_features"] = [
-                {**f, "jepa_features": f["jepa_features"].format(split=feats_name)}
-                for f in template["extra_features"]
-            ]
-            cfg = DATA / "logs" / f"train_unet_jepa_{split}{suffix}.yaml"
-            cfg.write_text(yaml.safe_dump(train_cfg, sort_keys=False))
-            _model_cli(
-                [
-                    "train",
-                    "--index",
-                    str(INDEX),
-                    "--split",
-                    str(split_path),
-                    "--tensor-spec",
-                    str(CFG / "experiment" / "tensor_optical.yaml"),
-                    "--config",
-                    str(cfg),
-                    "--out",
-                    str(unet),
+            for model, template in templates.items():
+                out = _run_dir(split, model + suffix)
+                if (out / "run.json").exists():
+                    log.info("train %s/%s%s: already done", split, model, suffix)
+                    continue
+                train_cfg = {**template, "seed": seed}
+                train_cfg["extra_features"] = [
+                    {**f, "jepa_features": f["jepa_features"].format(split=feats_name)}
+                    for f in template["extra_features"]
                 ]
-            )
+                cfg = DATA / "logs" / f"train_{model}_{split}{suffix}.yaml"
+                cfg.write_text(yaml.safe_dump(train_cfg, sort_keys=False))
+                _model_cli(
+                    [
+                        "train",
+                        "--index",
+                        str(INDEX),
+                        "--split",
+                        str(split_path),
+                        "--tensor-spec",
+                        str(CFG / "experiment" / "tensor_optical.yaml"),
+                        "--config",
+                        str(cfg),
+                        "--out",
+                        str(out),
+                    ]
+                )
 
 
 def _eval_learned(split: str) -> list[str]:
@@ -462,7 +471,7 @@ def step_evaluate() -> None:
         )
 
 
-ABLATE = ["fusion", "fusion_optical"]
+ABLATE = ["fusion", "fusion_optical", "fusion_jepa"]
 """Fusion models whose modalities are hidden one at a time at inference (step ablate)."""
 
 
@@ -473,6 +482,9 @@ def _ablation_runs(split: str) -> dict[str, tuple[Path, str]]:
         for seed in SEEDS:
             suffix = "" if seed == 0 else f"_s{seed}"
             run = _run_dir(split, base + suffix)
+            if not (run / "run.json").exists():
+                log.warning("ablate: %s/%s not trained, skipped", split, base + suffix)
+                continue
             layout = json.loads((run / "run.json").read_text())["modality_layout"]
             for m in layout["names"]:
                 out[f"{base}_drop_{m}{suffix}-{split}"] = (run, m)
@@ -506,7 +518,7 @@ def step_ablate() -> None:
                     *test,
                 ]
             )
-        full = [f"{n}-{split}" for n in _learned_runs() if re.sub(r"_s\d+$", "", n) in ABLATE]
+        full = [f"{n}-{split}" for n in _eval_learned(split) if re.sub(r"_s\d+$", "", n) in ABLATE]
         exp = DATA / "evaluations" / f"exp_ablate_{split}"
         (exp / "records.jsonl").unlink(missing_ok=True)
         _eval_cli(
