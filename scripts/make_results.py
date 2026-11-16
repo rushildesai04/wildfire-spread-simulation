@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,11 +31,14 @@ def _ci(row: dict[str, Any]) -> str:
     return f"{row['mean']:.3f} [{row['ci_low']:.3f}, {row['ci_high']:.3f}]"
 
 
+SPLIT_SUFFIXES = ("-fire", "-year", "-region")
+
+
 def _base(name: str) -> str:
-    return name.rsplit("-", 1)[0] if name.endswith(("-fire", "-year")) else name
+    return name.rsplit("-", 1)[0] if name.endswith(SPLIT_SUFFIXES) else name
 
 
-_SEED = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)(?P<split>-(fire|year))$")
+_SEED = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)(?P<split>-(fire|year|region))$")
 
 
 def _seed_of(name: str) -> tuple[str, int]:
@@ -315,6 +318,8 @@ def _rq(recs: list[Any], split: str) -> list[str]:
         f"hybrid vs U-Net+Prithvi: {d('hybrid' + s, 'unet_prithvi' + s)}; hybrid vs pyretechnics: {d('hybrid' + s, 'pyretechnics')}.",
         f"4. Per-modality fusion vs early fusion (same trunk): fusion vs U-Net: {d('fusion' + s, 'unet' + s)}; "
         f"fusion vs U-Net, with optical: {d('fusion_optical' + s, 'unet_optical' + s)}.",
+        f"5. Our self-supervised multimodal encoder (JEPA) features: U-Net+JEPA vs U-Net with optical: {d('unet_jepa' + s, 'unet_optical' + s)}; "
+        f"U-Net+JEPA vs U-Net+Prithvi: {d('unet_jepa' + s, 'unet_prithvi' + s)}.",
         "",
     ]
 
@@ -339,8 +344,16 @@ def write_results(
         "",
         "## Setup",
         "",
-        f"- **Fires:** {len({e.fire_id for e in entries})} California wildfires from {years[0]}–{years[-1]} with final size ≥ 40,000 acres "
-        "(NIFC WFIGS catalogue). Scene boxes are 20 km, centred on the point of origin.",
+        f"- **Fires:** {len({e.fire_id for e in entries})} western US wildfires from {years[0]}–{years[-1]} with final size ≥ 40,000 acres "
+        "(NIFC WFIGS catalogue), by fire region (GACC): "
+        + ", ".join(
+            f"{r} {n}"
+            for r, n in sorted(
+                Counter(e.region for e in {e.fire_id: e for e in entries}.values()).items(),
+                key=lambda t: -t[1],
+            )
+        )
+        + ". Scene boxes are 20 km, centred on the point of origin.",
         f"- **Scenes:** {len(entries)} scenes (60 m grid), with reference times every 48 h starting 24 h after discovery and running for up to 12 days.",
         "- **Target:** VIIRS (S-NPP, standard processing) active-fire detections in (as_of, as_of+24 h]. "
         "Inputs use detections ≥ 3 h before as_of.",
@@ -354,7 +367,9 @@ def write_results(
         "  - Dice, Brier, ECE (mean of per-scene ECE, probabilistic models only: for a 0/1 forecast ECE equals Brier), and boundary ASSD.",
         "  - Probabilistic predictions are thresholded at 0.5, except models that carry a decision threshold chosen on their training fires "
         "(`params.decision_threshold`, recorded per evaluation record).",
-        "- **Splits:** train scenes within 20 km of any test scene are removed regardless of date (spatial-only buffer). "
+        "- **Splits:** held-out fire (30 % of fires), held-out year (train 2020, test 2021), held-out region "
+        "(test on NWCC, Oregon/Washington; train on every other region). "
+        "Train scenes within 20 km of any test scene are removed regardless of date (spatial-only buffer). "
         "A same-site fire one year earlier shares terrain, fuels and fire history with the test fire.",
         "- **Train-fitted spread baselines** (`modeling/spread`, fitted on each split's training fires only): "
         "`buffer_tuned` (isotropic radius grid-searched), `wind_buffer` (radius plus downwind reach proportional to HRRR wind), "

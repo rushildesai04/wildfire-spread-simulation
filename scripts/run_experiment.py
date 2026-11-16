@@ -5,8 +5,9 @@
 Steps
   merge     ca_part* datasets (scripts/hpc/make_parts.py) and/or ca_20XX datasets
             (configs/experiment_ca_20XX.yaml) -> data/datasets/ca_all/index.jsonl
-  split     held-out FIRE (30 % of fires, seed 0) and held-out YEAR (train 2020 -> test 2021);
-            both with a 20 km spatial buffer removing training scenes near any test scene
+  split     held-out FIRE (30 % of fires, seed 0), held-out YEAR (train 2020 -> test 2021) and
+            held-out REGION (test: NWCC, i.e. OR/WA); all with a 20 km spatial buffer removing
+            training scenes near any test scene
   predict   persistence, persistence_buf480m, pyretechnics on ALL scenes (pyretechnics also
             feeds the hybrid); elmfire and farsite on the TEST scenes of both splits
   features  frozen Prithvi-EO tokens for every scene
@@ -14,9 +15,9 @@ Steps
             fusion_optical
   spread    per split: fit buffer_tuned, wind_buffer, front_logistic(_phys) on train fires,
             predict the test scenes
-  jepa      per split: pretrain our multimodal JEPA on the fit scenes, extract features for
-            every scene, train unet_jepa (tensor_optical + JEPA PCA; control: unet_optical).
-            Not yet in evaluate/report: add "unet_jepa" to LEARNED once its runs exist
+  jepa      per split and seed: pretrain our multimodal JEPA on the fit scenes, extract
+            features for every scene, train unet_jepa (tensor_optical + JEPA PCA; controls:
+            unet_optical, unet_prithvi). evaluate/report include the unet_jepa runs that exist
   evaluate  every model on the TEST scenes of each split (shared evaluation domain)
   ablate    fusion models with one modality hidden at inference (every seed), evaluated
             against the full model -> docs/ABLATIONS.md. CPU only.
@@ -40,7 +41,13 @@ REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "data"
 CFG = REPO / "configs"
 INDEX = DATA / "datasets" / "ca_all" / "index.jsonl"
-SPLITS = {"fire": DATA / "splits" / "fire.json", "year": DATA / "splits" / "year.json"}
+SPLITS = {
+    "fire": DATA / "splits" / "fire.json",
+    "year": DATA / "splits" / "year.json",
+    "region": DATA / "splits" / "region.json",
+}
+REGION_TEST = ["NWCC"]
+"""held-out region: train on every other GACC, test on the Northwest (OR/WA) fires."""
 HORIZON = 24
 LEARNED = {
     # name: (train config, tensor spec)
@@ -154,6 +161,18 @@ def step_split() -> None:
             "2021",
             "--out",
             str(SPLITS["year"]),
+        ]
+    )
+    _eval_cli(
+        [
+            "split",
+            *common,
+            "--strategy",
+            "held_out_region",
+            "--test-groups",
+            *REGION_TEST,
+            "--out",
+            str(SPLITS["region"]),
         ]
     )
 
@@ -303,19 +322,72 @@ def step_spread() -> None:
             )
 
 
+def _jepa_runs() -> list[str]:
+    """unet_jepa run names (trained by step jepa, one JEPA pretraining per seed)."""
+    return ["unet_jepa" if seed == 0 else f"unet_jepa_s{seed}" for seed in SEEDS]
+
+
 def step_jepa() -> None:
+    """Per split and seed: pretrain JEPA (same seed, hence the same validation fires as the
+    downstream run, which the leakage check requires), extract features, train unet_jepa."""
     import yaml
 
     from wildfire.core.dataset import read_index
 
-    template = (CFG / "experiment" / "train_unet_jepa.yaml").read_text()
+    template = yaml.safe_load((CFG / "experiment" / "train_unet_jepa.yaml").read_text())
+    jepa_cfg = yaml.safe_load((CFG / "experiment" / "jepa.yaml").read_text())
+    n = len(read_index(INDEX))
     for split, split_path in SPLITS.items():
-        run = _run_dir(split, "jepa")
-        if not (run / "run.json").exists():
-            log.info("pretrain-jepa %s", split)
+        for seed in SEEDS:
+            suffix = "" if seed == 0 else f"_s{seed}"
+            run = _run_dir(split, "jepa" + suffix)
+            if not (run / "run.json").exists():
+                log.info("pretrain-jepa %s seed %d", split, seed)
+                jcfg = DATA / "logs" / f"jepa_{split}{suffix}.yaml"
+                jcfg.write_text(yaml.safe_dump({**jepa_cfg, "seed": seed}, sort_keys=False))
+                _model_cli(
+                    [
+                        "pretrain-jepa",
+                        "--index",
+                        str(INDEX),
+                        "--split",
+                        str(split_path),
+                        "--tensor-spec",
+                        str(CFG / "experiment" / "tensor_optical.yaml"),
+                        "--config",
+                        str(jcfg),
+                        "--out",
+                        str(run),
+                    ]
+                )
+            feats_name = split + suffix
+            feats = DATA / "features" / "jepa" / feats_name
+            if len(list(feats.glob("*.npz"))) < n:
+                _model_cli(
+                    [
+                        "jepa-features",
+                        "--run",
+                        str(run),
+                        "--index",
+                        str(INDEX),
+                        "--name",
+                        feats_name,
+                    ]
+                )
+            unet = _run_dir(split, "unet_jepa" + suffix)
+            if (unet / "run.json").exists():
+                log.info("train %s/unet_jepa%s: already done", split, suffix)
+                continue
+            train_cfg = {**template, "seed": seed}
+            train_cfg["extra_features"] = [
+                {**f, "jepa_features": f["jepa_features"].format(split=feats_name)}
+                for f in template["extra_features"]
+            ]
+            cfg = DATA / "logs" / f"train_unet_jepa_{split}{suffix}.yaml"
+            cfg.write_text(yaml.safe_dump(train_cfg, sort_keys=False))
             _model_cli(
                 [
-                    "pretrain-jepa",
+                    "train",
                     "--index",
                     str(INDEX),
                     "--split",
@@ -323,46 +395,24 @@ def step_jepa() -> None:
                     "--tensor-spec",
                     str(CFG / "experiment" / "tensor_optical.yaml"),
                     "--config",
-                    str(CFG / "experiment" / "jepa.yaml"),
+                    str(cfg),
                     "--out",
-                    str(run),
+                    str(unet),
                 ]
             )
-        n = len(read_index(INDEX))
-        feats = DATA / "features" / "jepa" / split
-        if len(list(feats.glob("*.npz"))) < n:
-            _model_cli(["jepa-features", "--run", str(run), "--index", str(INDEX), "--name", split])
-        unet = _run_dir(split, "unet_jepa")
-        if (unet / "run.json").exists():
-            log.info("train %s/unet_jepa: already done", split)
-            continue
-        train_cfg = yaml.safe_load(template)
-        for f in train_cfg["extra_features"]:
-            f["jepa_features"] = f["jepa_features"].format(split=split)
-        cfg = DATA / "logs" / f"train_unet_jepa_{split}.yaml"
-        cfg.write_text(yaml.safe_dump(train_cfg))
-        _model_cli(
-            [
-                "train",
-                "--index",
-                str(INDEX),
-                "--split",
-                str(split_path),
-                "--tensor-spec",
-                str(CFG / "experiment" / "tensor_optical.yaml"),
-                "--config",
-                str(cfg),
-                "--out",
-                str(unet),
-            ]
-        )
+
+
+def _eval_learned(split: str) -> list[str]:
+    """Learned runs to evaluate: LEARNED x seeds, plus unet_jepa runs if step jepa made them."""
+    jepa = [n for n in _jepa_runs() if (_run_dir(split, n) / "run.json").exists()]
+    return [*_learned_runs(), *jepa]
 
 
 def _model_names(split: str) -> list[str]:
     return (
         BASELINES
         + PHYSICS
-        + [f"{n}-{split}" for n in _learned_runs()]
+        + [f"{n}-{split}" for n in _eval_learned(split)]
         + [f"{n}-{split}" for n in SPREAD]
     )
 
@@ -372,7 +422,7 @@ def step_evaluate() -> None:
 
     for split, split_path in SPLITS.items():
         test = json.loads(split_path.read_text())["test"]
-        for name in _learned_runs():
+        for name in _eval_learned(split):
             cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
             cfg.write_text(
                 yaml.safe_dump({"run_dir": str(_run_dir(split, name)), "name": f"{name}-{split}"})
