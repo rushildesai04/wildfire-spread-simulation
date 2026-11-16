@@ -55,10 +55,10 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
 
 1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict. Done
    (2 h 07 min); one FARSITE scene (2020-ORFWF-200406__20200915) timed out at 1 h and is
-   re-run with a 4 h timeout (34133, `data/logs/physics_farsite_long.yaml`).
+   re-run with a 4 h timeout (34138, `data/logs/physics_farsite_long.yaml`).
 2. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100): done (5 h 31 min).
 3. 33653 STEPS="features train spread": node lost after 27 min; resumed as 34134.
-4. 34135 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34134 + 34133).
+4. 34139 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34134 + 34138).
 5. 34136 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34134).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
