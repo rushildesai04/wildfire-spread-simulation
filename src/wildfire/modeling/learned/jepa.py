@@ -279,6 +279,33 @@ def masked_prediction_loss(
     return loss, per_modality.detach()
 
 
+def embedding_rank(z: np.ndarray, variance: float = 0.99) -> dict[str, float | int]:
+    """Dimensional-collapse diagnostics of embeddings ``z`` (N, D), one row per token.
+
+    ``effective_rank``: exp of the entropy of the normalised singular values of the centred
+    embeddings (Roy & Vetterli 2007), between 1 (all variance on one axis) and D (isotropic).
+    ``dims_for_variance``: fewest principal components holding ``variance`` of the total.
+    Per-dimension spread (the training-time monitor) cannot see dimensional collapse: a few
+    high-variance directions keep it large while the other dimensions carry nothing.
+    """
+    if z.ndim != 2 or len(z) < 2:
+        raise ValueError(f"need (N >= 2, D) embeddings, got shape {z.shape}")
+    x = np.asarray(z, dtype=np.float64)
+    x = x - x.mean(axis=0)
+    s = np.linalg.svd(x, compute_uv=False)
+    if s.sum() <= 0:
+        return {"dim": x.shape[1], "effective_rank": 1.0, "dims_for_variance": 0}
+    p = s / s.sum()
+    p = p[p > 0]
+    var = s**2 / (s**2).sum()
+    k = int(np.searchsorted(np.cumsum(var), variance - 1e-12) + 1)
+    return {
+        "dim": x.shape[1],
+        "effective_rank": float(np.exp(-(p * np.log(p)).sum())),
+        "dims_for_variance": min(k, len(s)),
+    }
+
+
 def _random_crops(
     stacks: list[np.ndarray], n: int, size: int, rng: np.random.Generator
 ) -> np.ndarray:

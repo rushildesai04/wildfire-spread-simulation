@@ -48,6 +48,7 @@ FAMILIES = {
 }
 """FBFM40 code // 10 -> family (91-99 NB, 101-109 GR, 121-124 GS, 141-149 SH, ...)."""
 FEATURE_SETS = ("majority", "raw_no_fuels", "jepa_hide_fuels", "jepa_all")
+RANK_SETS = ("raw_no_fuels", "jepa_hide_fuels", "jepa_all")
 log = logging.getLogger("probe")
 
 
@@ -177,7 +178,7 @@ def _collect(
 
 def probe(split: str, seed: int, cap: int, limit: int | None = None) -> dict[str, dict[str, float]]:
     from wildfire.core.dataset import read_index
-    from wildfire.modeling.learned.jepa import JEPAConfig, load_encoder
+    from wildfire.modeling.learned.jepa import JEPAConfig, embedding_rank, load_encoder
 
     suffix = "" if seed == 0 else f"_s{seed}"
     run_dir = DATA / "runs" / split / f"jepa{suffix}"
@@ -208,6 +209,8 @@ def probe(split: str, seed: int, cap: int, limit: int | None = None) -> dict[str
         )
         out["canopy_cover_r2"][fs] = _ridge(fit[fs][cf], fit["cc"][cf], tst[fs][ct], tst["cc"][ct])
     out["n"] = {"fit_patches": int(ff.sum()), "test_patches": int(ft.sum())}
+    # Dimensional collapse, measured on the test patches the probe scores.
+    out["rank"] = {fs: embedding_rank(tst[fs]) for fs in RANK_SETS}
     log.info("%s seed %d: %s", split, seed, out)
     return out
 
@@ -251,7 +254,39 @@ def write_report(results: dict[str, dict[int, dict]], out: Path) -> None:
                 )
             lines.append(f"| {split} ({len(by_seed)} seeds) | " + " | ".join(cells) + " |")
         lines.append("")
+    lines += _rank_section(results)
     out.write_text("\n".join(lines))
+
+
+def _rank_section(results: dict[str, dict[int, dict]]) -> list[str]:
+    """Effective rank of the test-patch embeddings: is the encoder using its dimensions?"""
+    if not any("rank" in r for by_seed in results.values() for r in by_seed.values()):
+        return []
+    lines = [
+        "## Embedding rank (dimensional collapse check)",
+        "",
+        "On the same test patches: effective rank (exp of the entropy of the normalised "
+        "singular values of the centred features; 1 = all variance on one axis, D = isotropic) "
+        "and the number of principal components holding 99 % of the variance, out of D "
+        "dimensions. Training monitors only the per-dimension spread of target embeddings, "
+        "which stays large even if a few directions carry everything. `raw_no_fuels` is the "
+        "reference: its D is the number of non-fuel input channels.",
+        "",
+        "| split | " + " | ".join(f"{fs}: eff. rank / 99 % dims / D" for fs in RANK_SETS) + " |",
+        "|---" * (len(RANK_SETS) + 1) + "|",
+    ]
+    for split, by_seed in results.items():
+        ranks = [r["rank"] for r in by_seed.values() if "rank" in r]
+        cells = []
+        for fs in RANK_SETS:
+            er = np.array([r[fs]["effective_rank"] for r in ranks])
+            k = np.array([r[fs]["dims_for_variance"] for r in ranks])
+            dim = ranks[0][fs]["dim"]
+            cells.append(
+                f"{er.mean():.1f} [{er.min():.1f}, {er.max():.1f}] / {k.mean():.0f} / {dim}"
+            )
+        lines.append(f"| {split} ({len(ranks)} seeds) | " + " | ".join(cells) + " |")
+    return [*lines, ""]
 
 
 def main() -> int:
