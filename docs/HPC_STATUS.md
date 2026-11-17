@@ -14,7 +14,7 @@ Last updated 2026-11-15. Update this file as steps complete.
 - Not yet verified: memory per node of `n2c48m24`. `physics.sbatch` asks for 32 GB; check
   with `sinfo -p n2c48m24,n2dc112m224 -o "%20P %5c %10m"` and use `n2dc112m224` if needed.
 - Repo clone: `/scratch/$USER/wildfire-spread-simulation`, branch
-  `feature/hpc-slurm-pipeline`, remote via the `github-me` SSH alias.
+  `feature/multimodal-fusion-experiments` (was `feature/hpc-slurm-pipeline`), remote via the `github-me` SSH alias.
 
 ## Done
 
