@@ -1,6 +1,6 @@
 # HPC run status and next steps
 
-Last updated 2026-11-15. Update this file as steps complete.
+Last updated 2026-11-17. Update this file as steps complete.
 
 ## Cluster facts
 
@@ -65,9 +65,10 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
    (at most 1 of ~100 test scenes, in splits where it is a test scene).
 2. JEPA (33654) and fusion_jepa (34151): done. JEPA probe (34209): done -> docs/JEPA_PROBE.md.
 3. STEPS="features train spread": node lost twice (33653, 34204), one launch held (34142);
-   fire and year splits complete (35/35 runs each), region 5/35; resumed as 34663.
-4. 34664 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34663).
-5. 34665 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34663).
+   fire and year splits complete (35/35 runs each); 34663 lost its node after 23 min
+   (region at 23 of 50 run dirs, mid region/unet_s3); resumed as 35035 (held), then 35056.
+4. 35057 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 35056).
+5. 35058 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 35056).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
