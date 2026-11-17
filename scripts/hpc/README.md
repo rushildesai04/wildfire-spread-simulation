@@ -44,3 +44,16 @@ Chain 6 and 7 with `--dependency=afterok:<jobid>` if you prefer.
 - Training configs use `device: auto` (cuda > mps > cpu). GPU runs are not bitwise
   reproducible; for final numbers set `device: cpu` in `configs/experiment/train_*.yaml`.
 - Every step is resumable; delete `data/runs/<split>/<model>/` to retrain one model.
+
+## Scaled-up dataset (2020-2024, >= 20k acres, daily scenes)
+
+- Fire configs: `configs/experiment_{ca,west}_202[01].yaml` (the original 70 fires),
+  `experiment_small_202[01].yaml` and `experiment_all_202[234].yaml` (138 more, written by
+  `python scripts/make_fire_configs.py`). 2023/2024 fires use
+  `configs/experiment_template_{2023,2024}.yaml` (GOES-18, LANDFIRE LF2022/LF2023).
+- `python scripts/hpc/make_parts.py` writes 208 parts (ca_part00-207), each with its own
+  template; the first 70 keep their numbers (checked against built part indexes), so the
+  daily rebuild only adds the new reference times.
+- Train with `TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml` (1024 patches per
+  epoch, D4 augmentation). Training and JEPA keep scene stacks out of core
+  (`<run_dir>/.cache`, memmaps, deleted after the run).
