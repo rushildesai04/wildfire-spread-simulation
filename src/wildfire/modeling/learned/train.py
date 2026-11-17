@@ -35,6 +35,7 @@ from wildfire import __version__
 from wildfire.core.dataset import DatasetEntry, read_index
 from wildfire.core.io import load_scene
 from wildfire.core.reproducibility import set_global_seed
+from wildfire.modeling.learned.augment import D4Augment
 from wildfire.modeling.learned.checkpoint import (
     clear_checkpoint,
     fingerprint,
@@ -79,6 +80,9 @@ class TrainConfig(BaseModel):
     max_pos_weight: float = Field(default=50.0, ge=1)
     modality_dropout: float = Field(default=0.0, ge=0, lt=1)
     """fusion only: probability of hiding each modality from a training sample."""
+    augment: Literal["none", "d4"] = "none"
+    """Training patches only: "d4" = random flip/rot90 with wind and aspect vector channels
+    rotated to match (learned/augment.py). Never applied to validation or test."""
     seed: int = 0
     device: Literal["cpu", "mps", "cuda", "auto"] = "cpu"
     extra_features: tuple[FeatureSpec, ...] = ()
@@ -151,7 +155,11 @@ def _load(
 
 
 def _patches(
-    samples: list[_Sample], n: int, size: int, rng: np.random.Generator
+    samples: list[_Sample],
+    n: int,
+    size: int,
+    rng: np.random.Generator,
+    augment: D4Augment | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     xs: list[np.ndarray] = []
     ys: list[np.ndarray] = []
@@ -170,6 +178,8 @@ def _patches(
         x[:, :ph, :pw] = s.x[:, r : r + ph, c : c + pw]
         y[:ph, :pw] = s.y[r : r + ph, c : c + pw]
         mm[:ph, :pw] = m
+        if augment is not None:
+            x, y, mm = augment.random(x, y, mm, rng)
         xs.append(x)
         ys.append(y)
         ms.append(mm)
@@ -308,6 +318,16 @@ def _train(
         if extras
         else []
     )
+    augment = (
+        D4Augment([*norm.names, *extra_names], norm, spec.fill_value)
+        if cfg.augment == "d4"
+        else None
+    )
+    if augment is not None:
+        log.info(
+            "d4 augmentation; vector channel pairs: %s",
+            [(augment.names[p.east], augment.names[p.north]) for p in augment.pairs],
+        )
 
     pos = sum(float(s.y[s.m].sum()) for s in fit)
     neg = sum(float((~s.y.astype(bool) & s.m).sum()) for s in fit)
@@ -332,8 +352,11 @@ def _train(
     history: list[dict[str, float | int | None]] = []
     best: float | None = None
     elapsed = 0.0
+    cfg_fp = cfg.model_dump(mode="json")
+    if cfg.augment == "none":  # field added later: keep earlier runs' fingerprints (resume)
+        del cfg_fp["augment"]
     fp = fingerprint(
-        cfg.model_dump(mode="json"),
+        cfg_fp,
         spec.model_dump(mode="json"),
         sorted(train_ids),
         sorted(test_ids),
@@ -348,7 +371,7 @@ def _train(
     t0 = time.monotonic() - elapsed
     for epoch in range(start, cfg.epochs + 1):
         net.train()
-        x, y, m = _patches(fit, cfg.patches_per_epoch, size, rng)
+        x, y, m = _patches(fit, cfg.patches_per_epoch, size, rng, augment)
         losses = []
         for i in range(0, len(x), cfg.batch_size):
             xb = torch.from_numpy(x[i : i + cfg.batch_size]).to(device)

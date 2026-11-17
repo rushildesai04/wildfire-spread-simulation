@@ -1,0 +1,16 @@
+# TrainConfig overrides for the scaled-up experiment (2020-2024, >=20k acres, daily scenes),
+# applied to every learned run alike (fair RQ comparisons):
+#   python scripts/run_experiment.py --steps train jepa --train-overrides configs/experiment/train_overrides_scale.yaml
+#   sbatch --export=ALL,STEPS="features train spread",TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml scripts/hpc/train.sbatch
+# Kept separate from train_*.yaml so the 70-fire runs (256 patches, no augmentation) stay
+# reproducible; fold into train_*.yaml once that run is archived, if preferred.
+#
+# patches_per_epoch: cost per epoch is set by patches, not by dataset size, so ~4x the scenes
+#   need ~4x the patches to be seen as often.
+# augment: d4 = random flip/rot90 of training patches with wind (u/v) and aspect (sin/cos)
+#   channels rotated to match (modeling/learned/augment.py). Caveats: frozen Prithvi/JEPA
+#   feature channels are only approximately rotation-equivariant; absolute-orientation priors
+#   (e.g. south-facing slopes are drier) are traded for equivariance; pixel_logistic has no
+#   spatial context, so for it D4 only randomises the orientation of wind/aspect.
+patches_per_epoch: 1024
+augment: d4
