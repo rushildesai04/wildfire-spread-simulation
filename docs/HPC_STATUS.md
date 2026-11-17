@@ -73,6 +73,16 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
 
+## Prepared, not started: scaled-up dataset (2020-2024, >= 20k acres, daily scenes)
+
+Code and configs for `data/logs/claude_job/PLAN.md` sections 1-5 are committed (2026-11-17,
+headless job 35330; report: `data/logs/claude_job/REPORT.md`). 208 fires (70 + 138 new),
+parts ca_part00-207, held-out year = 2023-2024, out-of-core training stacks, D4 augmentation
+via `TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml`. The changes leave the
+70-fire chain above unchanged. Smoke build of one 2023 and one 2024 fire: job 35343 (see the
+report). Download/physics/GPU steps wait for review and for the 70-fire chain to finish
+(archive it to `data/archive/<date>_70fires/` first).
+
 ## After the baseline reproduction (research work, `docs/NEXT_STEPS.md` item 4 onwards)
 
 1. Fusion model (core method): per-modality encoders (optical/Prithvi, terrain, fuels,
