@@ -59,16 +59,15 @@ features, per-split predictions) moved to `data/archive/2026-11-16_25fires/`; pe
 physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jobs.txt`):
 
 1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict. Done
-   (2 h 07 min); one FARSITE scene (2020-ORFWF-200406__20200915) timed out at 1 h and is
-   re-run with a 4 h timeout (34255; config also sets the wrapper's WILDFIRE_FARSITE_TIMEOUT_S; `data/logs/physics_farsite_long.yaml`).
-2. 33654 `train.sbatch` STEPS="jepa" SEEDS="0 1 2 3 4" (A100): done (5 h 31 min).
-3. STEPS="features train spread": 33653 lost its node after 27 min; 34142 was held at
-   launch; resumed as 34204.
-4. 34151 `train.sbatch` STEPS="jepa" (A100): trains fusion_jepa (pretraining, features and
-   unet_jepa already exist and are skipped).
-5. 34256 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34204 + 34255 + 34151).
-6. 34206 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34204 + 34151).
-7. 34208 -> 34209 `scripts/probe_jepa.py` (CPU): JEPA linear probe -> docs/JEPA_PROBE.md.
+   (2 h 07 min). FARSITE cannot finish one scene (2020-ORFWF-200406__20200915): it timed
+   out at 1 h and again at ~3.9 h (both timeouts raised, `data/logs/physics_farsite_long.yaml`).
+   Evaluation scores every model on the same scenes, so that scene drops out for all models
+   (at most 1 of ~100 test scenes, in splits where it is a test scene).
+2. JEPA (33654) and fusion_jepa (34151): done. JEPA probe (34209): done -> docs/JEPA_PROBE.md.
+3. STEPS="features train spread": node lost twice (33653, 34204), one launch held (34142);
+   fire and year splits complete (35/35 runs each), region 5/35; resumed as 34663.
+4. 34664 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 34663).
+5. 34665 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 34663).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
