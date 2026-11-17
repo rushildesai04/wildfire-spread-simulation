@@ -1,4 +1,6 @@
-# Ingestion template for the multi-fire experiment (used by configs/experiment_ca_*.yaml).
+# Ingestion template for the multi-fire experiment, 2020-2022 fires (GOES-17, LANDFIRE LF2016;
+# configs/experiment_{ca,west,small}_202[01].yaml, experiment_all_2022.yaml). 2023 and 2024 fires
+# use experiment_template_2023.yaml / experiment_template_2024.yaml (GOES-18, LF2022 / LF2023).
 # 20 km boxes at 60 m keep scenes ~333x333 px; FIRMS labels are 375 m, so 60 m loses little.
 scene:
   scene_id: template            # overridden per scene by build-dataset

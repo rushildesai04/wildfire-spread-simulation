@@ -15,7 +15,7 @@ fires:
   as_of:
     start: '2021-06-04T00:00:00Z'
     end: '2021-06-13T18:03:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-AZTNF-001255
   region: SWCC
   ecosystem: null
@@ -27,7 +27,7 @@ fires:
   as_of:
     start: '2021-06-07T00:00:00Z'
     end: '2021-06-16T20:37:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-AZCOF-000642
   region: SWCC
   ecosystem: null
@@ -39,7 +39,7 @@ fires:
   as_of:
     start: '2021-06-20T00:00:00Z'
     end: '2021-06-29T06:09:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-AZPNF-000863
   region: SWCC
   ecosystem: null
@@ -51,7 +51,7 @@ fires:
   as_of:
     start: '2021-06-22T00:00:00Z'
     end: '2021-07-01T02:27:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-IDNCF-000448
   region: NRCC
   ecosystem: null
@@ -63,7 +63,7 @@ fires:
   as_of:
     start: '2021-07-08T00:00:00Z'
     end: '2021-07-17T19:42:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-ORFWF-210321
   region: NWCC
   ecosystem: null
@@ -75,7 +75,7 @@ fires:
   as_of:
     start: '2021-07-09T00:00:00Z'
     end: '2021-07-18T20:42:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-IDCMS-000470
   region: NRCC
   ecosystem: null
@@ -87,7 +87,7 @@ fires:
   as_of:
     start: '2021-07-10T00:00:00Z'
     end: '2021-07-19T13:43:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-ORUMF-000658
   region: NWCC
   ecosystem: null
@@ -99,7 +99,7 @@ fires:
   as_of:
     start: '2021-07-10T00:00:00Z'
     end: '2021-07-19T15:18:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-ORUMF-000659
   region: NWCC
   ecosystem: null
@@ -111,7 +111,7 @@ fires:
   as_of:
     start: '2021-07-10T00:00:00Z'
     end: '2021-07-19T16:51:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-MTBDF-006272
   region: NRCC
   ecosystem: null
@@ -123,7 +123,7 @@ fires:
   as_of:
     start: '2021-07-11T00:00:00Z'
     end: '2021-07-20T19:26:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-WAOWF-000320
   region: NWCC
   ecosystem: null
@@ -135,7 +135,7 @@ fires:
   as_of:
     start: '2021-07-11T00:00:00Z'
     end: '2021-07-20T23:48:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-MTHLF-000258
   region: NRCC
   ecosystem: null
@@ -147,7 +147,7 @@ fires:
   as_of:
     start: '2021-07-13T00:00:00Z'
     end: '2021-07-22T23:00:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-WACOA-200087
   region: NWCC
   ecosystem: null
@@ -159,7 +159,7 @@ fires:
   as_of:
     start: '2021-07-16T00:00:00Z'
     end: '2021-07-25T05:34:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-WANES-000373
   region: NWCC
   ecosystem: null
@@ -171,7 +171,7 @@ fires:
   as_of:
     start: '2021-07-19T00:00:00Z'
     end: '2021-07-28T20:27:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-MTLG22-210383
   region: NRCC
   ecosystem: null
@@ -183,7 +183,7 @@ fires:
   as_of:
     start: '2021-07-30T00:00:00Z'
     end: '2021-08-08T19:33:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-ORUPF-000425
   region: NWCC
   ecosystem: null
@@ -195,7 +195,7 @@ fires:
   as_of:
     start: '2021-08-05T00:00:00Z'
     end: '2021-08-14T15:59:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-WACOA-200106
   region: NWCC
   ecosystem: null
@@ -207,7 +207,7 @@ fires:
   as_of:
     start: '2021-08-07T00:00:00Z'
     end: '2021-08-16T03:25:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-WAOWF-000453
   region: NWCC
   ecosystem: null
@@ -219,7 +219,7 @@ fires:
   as_of:
     start: '2021-08-07T00:00:00Z'
     end: '2021-08-16T19:26:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-MTLG29-000428
   region: NRCC
   ecosystem: null
@@ -231,7 +231,7 @@ fires:
   as_of:
     start: '2021-08-11T00:00:00Z'
     end: '2021-08-20T20:34:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-IDSCF-021230
   region: GBCC
   ecosystem: null
@@ -243,7 +243,7 @@ fires:
   as_of:
     start: '2021-08-13T00:00:00Z'
     end: '2021-08-22T21:22:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 - fire_id: 2021-ORFWF-210452
   region: NWCC
   ecosystem: null
@@ -255,7 +255,7 @@ fires:
   as_of:
     start: '2021-09-10T00:00:00Z'
     end: '2021-09-19T20:46:00Z'
-    step_hours: 48.0
+    step_hours: 24.0
 _catalog:
   source: https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Interagency_Perimeters/FeatureServer/0/query
   retrieved_at: '2026-11-15T05:11:47.262153+00:00'
