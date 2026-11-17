@@ -1,6 +1,6 @@
 """Write docs/RESULTS.md from evaluation records. Every number in the report is computed here
 from data/evaluations/exp_*/records.jsonl; claims are only made when a fire-bootstrap 95 %
-CI excludes zero."""
+CI excludes zero (research-question comparisons: when the Holm-corrected sign-flip p < 0.05)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,13 @@ from typing import Any
 import numpy as np
 
 from wildfire.core.dataset import read_index
-from wildfire.evaluation.reports import bootstrap_by_fire, fire_level_means, read_records
+from wildfire.evaluation.reports import (
+    bootstrap_by_fire,
+    fire_level_means,
+    holm_adjust,
+    paired_permutation_test,
+    read_records,
+)
 
 METRICS = ("iou", "new_iou", "far_iou", "dice", "precision", "recall", "brier", "ece", "assd_m")
 REF = "persistence_buf480m"
@@ -300,29 +306,102 @@ def _training(runs: Path) -> list[str]:
     ]
 
 
-def _rq(recs: list[Any], split: str) -> list[str]:
-    def d(a: str, b: str) -> str:
-        rows = {r["model_name"]: r for r in bootstrap_by_fire(recs, "new_iou", baseline=f"{b}")}
-        return _sig(rows.get(a, {}))
+# Pre-registered research-question comparisons (model, baseline), suffix "-{split}" added to
+# learned models. They form ONE family per split for the Holm correction; do not add
+# comparisons after looking at results without saying so in the report.
+RQ_FAMILY: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
+    (
+        "1",
+        "Learned satellite features beyond engineered variables",
+        (
+            ("U-Net+Prithvi vs U-Net", "unet_prithvi*", "unet*"),
+            ("raw optical U-Net vs U-Net", "unet_optical*", "unet*"),
+        ),
+    ),
+    (
+        "2",
+        "Spatial multimodal learning vs per-pixel engineered model",
+        (("U-Net vs pixel-logistic", "unet*", "pixel_logistic*"),),
+    ),
+    (
+        "3",
+        "Physics vs learned, and hybrid",
+        (
+            ("pyretechnics vs U-Net+Prithvi", "pyretechnics", "unet_prithvi*"),
+            ("ELMFIRE vs U-Net+Prithvi", "elmfire", "unet_prithvi*"),
+            ("FARSITE vs U-Net+Prithvi", "farsite", "unet_prithvi*"),
+            ("hybrid vs U-Net+Prithvi", "hybrid*", "unet_prithvi*"),
+            ("hybrid vs pyretechnics", "hybrid*", "pyretechnics"),
+        ),
+    ),
+    (
+        "4",
+        "Per-modality fusion vs early fusion (same trunk)",
+        (
+            ("fusion vs U-Net", "fusion*", "unet*"),
+            ("fusion vs U-Net, with optical", "fusion_optical*", "unet_optical*"),
+        ),
+    ),
+    (
+        "5",
+        "Our self-supervised multimodal encoder (JEPA) features",
+        (
+            ("U-Net+JEPA vs U-Net with optical", "unet_jepa*", "unet_optical*"),
+            ("U-Net+JEPA vs U-Net+Prithvi", "unet_jepa*", "unet_prithvi*"),
+            ("fusion+JEPA vs fusion with optical", "fusion_jepa*", "fusion_optical*"),
+        ),
+    ),
+)
 
-    s = f"-{split}"
-    return [
+
+def rq_tests(recs: list[Any], split: str, metric: str = "new_iou") -> list[dict[str, Any]]:
+    """Every RQ comparison present in ``recs``: fire-bootstrap CI, sign-flip p, Holm p."""
+
+    def name(n: str) -> str:
+        return n[:-1] + f"-{split}" if n.endswith("*") else n
+
+    rows: list[dict[str, Any]] = []
+    for rq, _, comps in RQ_FAMILY:
+        for label, a, b in comps:
+            a, b = name(a), name(b)
+            boot = {r["model_name"]: r for r in bootstrap_by_fire(recs, metric, baseline=b)}
+            t = paired_permutation_test(recs, metric, a, b)
+            if t is None or "diff" not in boot.get(a, {}):
+                rows.append({"rq": rq, "label": label, "model": a, "baseline": b})
+                continue
+            rows.append({"rq": rq, "label": label, **boot[a], **t})
+    tested = [r for r in rows if "p" in r]
+    for r, adj in zip(tested, holm_adjust([r["p"] for r in tested]), strict=True):
+        r["p_holm"] = adj
+    return rows
+
+
+def _rq_cell(r: dict[str, Any]) -> str:
+    if "p_holm" not in r:
+        return f"{r['label']}: n/a"
+    lo, hi = r["diff_ci_low"], r["diff_ci_high"]
+    sig = r["p_holm"] < 0.05
+    word = ("better" if r["diff"] > 0 else "worse") if sig else "not distinguishable"
+    return (
+        f"{r['label']}: {r['diff']:+.3f} [{lo:+.3f}, {hi:+.3f}], "
+        f"p={r['p']:.3g}, Holm p={r['p_holm']:.3g} ({r['n_fires']} fires) → {word}"
+    )
+
+
+def _rq(recs: list[Any], split: str) -> list[str]:
+    rows = rq_tests(recs, split)
+    n = sum("p_holm" in r for r in rows)
+    out = [
         "",
-        "Research questions (paired Δ in new-burn IoU over test fires, 95 % CI):",
-        "",
-        f"1. Learned satellite features beyond engineered variables: U-Net+Prithvi vs U-Net: {d('unet_prithvi' + s, 'unet' + s)}; "
-        f"raw optical U-Net vs U-Net: {d('unet_optical' + s, 'unet' + s)}.",
-        f"2. Spatial multimodal learning vs per-pixel engineered model: U-Net vs pixel-logistic: {d('unet' + s, 'pixel_logistic' + s)}.",
-        f"3. Physics vs learned, and hybrid: pyretechnics vs U-Net+Prithvi: {d('pyretechnics', 'unet_prithvi' + s)}; "
-        f"ELMFIRE vs U-Net+Prithvi: {d('elmfire', 'unet_prithvi' + s)}; FARSITE vs U-Net+Prithvi: {d('farsite', 'unet_prithvi' + s)}; "
-        f"hybrid vs U-Net+Prithvi: {d('hybrid' + s, 'unet_prithvi' + s)}; hybrid vs pyretechnics: {d('hybrid' + s, 'pyretechnics')}.",
-        f"4. Per-modality fusion vs early fusion (same trunk): fusion vs U-Net: {d('fusion' + s, 'unet' + s)}; "
-        f"fusion vs U-Net, with optical: {d('fusion_optical' + s, 'unet_optical' + s)}.",
-        f"5. Our self-supervised multimodal encoder (JEPA) features: U-Net+JEPA vs U-Net with optical: {d('unet_jepa' + s, 'unet_optical' + s)}; "
-        f"U-Net+JEPA vs U-Net+Prithvi: {d('unet_jepa' + s, 'unet_prithvi' + s)}; "
-        f"fusion+JEPA vs fusion with optical: {d('fusion_jepa' + s, 'fusion_optical' + s)}.",
+        "Research questions (paired Δ new-burn IoU over test fires, fire-bootstrap 95 % CI; "
+        "two-sided sign-flip permutation p over fires; Holm correction over the "
+        f"{n} pre-registered comparisons of this split; a claim needs Holm p < 0.05):",
         "",
     ]
+    for rq, title, _ in RQ_FAMILY:
+        cells = [_rq_cell(r) for r in rows if r["rq"] == rq]
+        out.append(f"{rq}. {title}: " + "; ".join(cells) + ".")
+    return [*out, ""]
 
 
 def write_results(
