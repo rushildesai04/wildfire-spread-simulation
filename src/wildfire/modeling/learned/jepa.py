@@ -38,7 +38,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -59,9 +59,11 @@ from wildfire.modeling.learned.checkpoint import (
     save_checkpoint,
 )
 from wildfire.modeling.learned.layout import ModalityLayout
+from wildfire.modeling.learned.tensor_cache import TensorCache
 from wildfire.modeling.learned.train import LeakageError, _device, split_train_val
 from wildfire.modeling.tensors import (
     NormalizationStats,
+    SceneTensor,
     TensorSpec,
     fit_normalization,
     stack_inputs,
@@ -360,6 +362,24 @@ def pretrain(
     cfg: JEPAConfig,
     out_dir: Path,
 ) -> Path:
+    """Pretrain the JEPA encoder; scene stacks are memory-mapped from ``out_dir/.cache``
+    (deleted afterwards), identical to holding them in RAM."""
+    cache = TensorCache(Path(out_dir) / ".cache")
+    try:
+        return _pretrain(index_path, data_root, split_path, spec, cfg, Path(out_dir), cache)
+    finally:
+        cache.close()
+
+
+def _pretrain(
+    index_path: Path,
+    data_root: Path,
+    split_path: Path,
+    spec: TensorSpec,
+    cfg: JEPAConfig,
+    out_dir: Path,
+    cache: TensorCache,
+) -> Path:
     set_global_seed(cfg.seed)
     torch.manual_seed(cfg.seed)
     fit_entries, val_entries, test_ids = _fit_entries(
@@ -372,16 +392,19 @@ def pretrain(
         len(val_entries),
         len(test_ids),
     )
-    raw = [stack_inputs(load_scene(data_root / e.scene_dir).inputs(), spec) for e in fit_entries]
-    norm = fit_normalization(raw)
+
+    def raw() -> Iterator[SceneTensor]:  # one scene in memory at a time
+        for e in fit_entries:
+            yield stack_inputs(load_scene(data_root / e.scene_dir).inputs(), spec)
+
+    norm = fit_normalization(raw())
     norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
-    names = raw[0].names
-    stacks = []
-    for t in raw:  # same result as stack_inputs(..., norm), without re-reading the scenes
+    names = norm.names
+    stacks: list[np.ndarray] = []
+    for t in raw():  # second pass: normalise, then keep only a memmap of each stack
         arr = norm.apply(t.x, names)
         arr[~t.valid] = spec.fill_value
-        stacks.append(arr)
-    del raw
+        stacks.append(cache.put(t.scene_id, arr))
     layout = ModalityLayout.from_spec(spec, names)
 
     device = _device(cfg.device)

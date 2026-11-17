@@ -50,6 +50,7 @@ from wildfire.modeling.learned.features import (
 )
 from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.networks import build_network, pad_to_multiple, required_multiple
+from wildfire.modeling.learned.tensor_cache import TensorCache
 from wildfire.modeling.tensors import (
     NormalizationStats,
     TensorSpec,
@@ -89,7 +90,7 @@ class TrainConfig(BaseModel):
 class _Sample:
     scene_id: str
     fire_id: str
-    x: np.ndarray  # (C, H, W) float32, normalised
+    x: np.ndarray  # (C, H, W) float32, normalised; a read-only memmap when cached
     y: np.ndarray  # (H, W) float32 0/1
     m: np.ndarray  # (H, W) bool, target valid
 
@@ -130,7 +131,9 @@ def _load(
     target_layer: str | None,
     extras: tuple[FeatureSpec, ...] = (),
     pca: PrithviPCA | None = None,
+    cache: TensorCache | None = None,
 ) -> list[_Sample]:
+    """Normalised input stacks and targets; with ``cache`` the stacks live on disk (memmap)."""
     out = []
     for e in entries:
         scene = load_scene(root / e.scene_dir)
@@ -139,6 +142,8 @@ def _load(
         if extras:
             ex, _ = extra_channels(list(extras), e.scene_id, root, horizon_h, pca)
             x = np.concatenate([x, ex])
+        if cache is not None:
+            x = cache.put(e.scene_id, x)
         out.append(
             _Sample(e.scene_id, e.fire_id, x, t.data[0].astype(np.float32), t.valid[0].copy())
         )
@@ -200,7 +205,7 @@ def _evaluate(
 ) -> dict[str, float | None]:
     tp = fp = fn = 0
     for s in samples:
-        p = predict_full(net, s.x, multiple, device) >= 0.5
+        p = predict_full(net, np.array(s.x), multiple, device) >= 0.5
         y = s.y.astype(bool)
         tp += int((p & y & s.m).sum())
         fp += int((p & ~y & s.m).sum())
@@ -216,6 +221,25 @@ def train(
     spec: TensorSpec,
     cfg: TrainConfig,
     out_dir: Path,
+) -> Path:
+    """Train one model into ``out_dir``. Scene stacks are kept out of core in
+    ``out_dir/.cache`` (memmaps, deleted afterwards), so memory does not grow with the number
+    of training scenes; results are identical to holding them in RAM."""
+    cache = TensorCache(Path(out_dir) / ".cache")
+    try:
+        return _train(index_path, data_root, split_path, spec, cfg, Path(out_dir), cache)
+    finally:
+        cache.close()
+
+
+def _train(
+    index_path: Path,
+    data_root: Path,
+    split_path: Path,
+    spec: TensorSpec,
+    cfg: TrainConfig,
+    out_dir: Path,
+    cache: TensorCache | None,
 ) -> Path:
     set_global_seed(cfg.seed)
     torch.manual_seed(cfg.seed)
@@ -244,12 +268,11 @@ def train(
         len({e.fire_id for e in val_entries}),
     )
 
-    raw_fit = [
+    # Streamed (one scene in memory at a time); same sums in the same order as a list.
+    norm = fit_normalization(
         stack_inputs(load_scene(data_root / e.scene_dir).inputs(), spec) for e in fit_entries
-    ]
-    norm = fit_normalization(raw_fit)
+    )
     norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
-    del raw_fit
     pca: PrithviPCA | None = None
     pca_specs = [f for f in cfg.extra_features if f.kind in ("prithvi_pca", "jepa_pca")]
     if len(pca_specs) > 1:
@@ -272,8 +295,14 @@ def train(
             seed=cfg.seed,
         )
     extras = cfg.extra_features
-    fit = _load(fit_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer, extras, pca)
-    val = _load(val_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer, extras, pca)
+    fit = _load(
+        fit_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer, extras, pca, cache
+    )
+    val = _load(
+        val_entries, data_root, spec, norm, cfg.horizon_h, cfg.target_layer, extras, pca, cache
+    )
+    if cache is not None:
+        log.info("tensor cache: %.1f GB in %s", cache.nbytes() / 1e9, cache.root)
     extra_names = (
         extra_channels(list(extras), fit_entries[0].scene_id, data_root, cfg.horizon_h, pca)[1]
         if extras
