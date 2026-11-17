@@ -5,7 +5,8 @@
 Steps
   merge     ca_part* datasets (scripts/hpc/make_parts.py) and/or ca_20XX datasets
             (configs/experiment_ca_20XX.yaml) -> data/datasets/ca_all/index.jsonl
-  split     held-out FIRE (30 % of fires, seed 0), held-out YEAR (train 2020 -> test 2021) and
+  split     held-out FIRE (30 % of fires, seed 0), held-out YEAR (test YEAR_TEST = 2023-2024,
+            train on the earlier years: a forward-in-time test) and
             held-out REGION (test: NWCC, i.e. OR/WA); all with a 20 km spatial buffer removing
             training scenes near any test scene
   predict   persistence, persistence_buf480m, pyretechnics on ALL scenes (pyretechnics also
@@ -46,6 +47,9 @@ SPLITS = {
     "year": DATA / "splits" / "year.json",
     "region": DATA / "splits" / "region.json",
 }
+YEAR_TEST = ["2023", "2024"]
+"""held-out year: test on the 2023-2024 fires, train on 2020-2022 (the 70-fire run, archived,
+used train 2020 / test 2021)."""
 REGION_TEST = ["NWCC"]
 """held-out region: train on every other GACC, test on the Northwest (OR/WA) fires."""
 HORIZON = 24
@@ -158,7 +162,7 @@ def step_split() -> None:
             "--strategy",
             "held_out_year",
             "--test-groups",
-            "2021",
+            *YEAR_TEST,
             "--out",
             str(SPLITS["year"]),
         ]
@@ -223,6 +227,10 @@ def _run_dir(split: str, name: str) -> Path:
     return DATA / "runs" / split / name
 
 
+TRAIN_OVERRIDES: dict[str, object] = {}
+"""TrainConfig fields set on every learned run (``--train-overrides FILE.yaml``), e.g.
+configs/experiment/train_overrides_scale.yaml (more patches per epoch, D4 augmentation)."""
+
 SEEDS: list[int] = [0]
 """Training seeds (``--seeds``). Seed 0 is ``<name>``, seed k > 0 is ``<name>_s<k>``; the
 report averages each scene's metrics over a model's seeds before the fire bootstrap. The
@@ -239,15 +247,15 @@ def _learned_runs() -> dict[str, tuple[str, str, int]]:
 
 
 def _train_config(cfg: str, seed: int) -> Path:
-    """The experiment TrainConfig, with ``seed`` overridden unless it is 0."""
+    """The experiment TrainConfig, with ``seed`` (unless 0) and TRAIN_OVERRIDES applied."""
     import yaml
 
     path = CFG / "experiment" / f"{cfg}.yaml"
-    if seed == 0:
+    if seed == 0 and not TRAIN_OVERRIDES:
         return path
-    d = yaml.safe_load(path.read_text())
+    d = {**yaml.safe_load(path.read_text()), **TRAIN_OVERRIDES}
     d["seed"] = seed
-    out = DATA / "logs" / f"{cfg}_s{seed}.yaml"
+    out = DATA / "logs" / f"{cfg}_s{seed}{'_ovr' if TRAIN_OVERRIDES else ''}.yaml"
     out.write_text(yaml.safe_dump(d, sort_keys=False))
     return out
 
@@ -387,7 +395,7 @@ def step_jepa() -> None:
                 if (out / "run.json").exists():
                     log.info("train %s/%s%s: already done", split, model, suffix)
                     continue
-                train_cfg = {**template, "seed": seed}
+                train_cfg = {**template, **TRAIN_OVERRIDES, "seed": seed}
                 train_cfg["extra_features"] = [
                     {**f, "jepa_features": f["jepa_features"].format(split=feats_name)}
                     for f in template["extra_features"]
@@ -546,7 +554,7 @@ def step_report() -> None:
     sys.path.insert(0, str(REPO / "scripts"))
     from make_results import write_results
 
-    write_results(DATA, INDEX, SPLITS, LEARNED, REPO / "docs" / "RESULTS.md")
+    write_results(DATA, INDEX, SPLITS, LEARNED, REPO / "docs" / "RESULTS.md", configs=CFG)
 
 
 STEPS = {
@@ -573,8 +581,21 @@ def main() -> int:
         default=[0],
         help="training seeds for train/evaluate/report (seed 0 = the original runs)",
     )
+    ap.add_argument(
+        "--train-overrides",
+        type=Path,
+        default=None,
+        help="YAML mapping of TrainConfig fields applied to every learned run (train, jepa)",
+    )
     args = ap.parse_args()
     SEEDS[:] = sorted(set(args.seeds))
+    if args.train_overrides is not None:
+        import yaml
+
+        ovr = yaml.safe_load(args.train_overrides.read_text()) or {}
+        if not isinstance(ovr, dict) or "seed" in ovr:
+            raise SystemExit("--train-overrides: a mapping of TrainConfig fields (not seed)")
+        TRAIN_OVERRIDES.update(ovr)
     from wildfire.logging_setup import configure_logging
 
     configure_logging(False)

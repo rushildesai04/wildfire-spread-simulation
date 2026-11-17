@@ -9,6 +9,7 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -404,10 +405,115 @@ def _rq(recs: list[Any], split: str) -> list[str]:
     return [*out, ""]
 
 
+def _years(ys: Any) -> str:
+    ys = sorted({int(y) for y in ys})
+    if not ys:
+        return "?"
+    if ys == list(range(ys[0], ys[-1] + 1)) and len(ys) > 2:
+        return f"{ys[0]}–{ys[-1]}"
+    return ", ".join(map(str, ys))
+
+
+def setup_facts(entries: list[Any], configs: Path, year_split: Path | None) -> dict[str, Any]:
+    """Facts for the Setup text, derived from the merged index, the fire configs that define
+    its fires (cohort size threshold, per-year LANDFIRE vintage and GOES satellite) and the
+    held-out-year split file, so the text follows the data instead of hard-coded strings."""
+    import yaml
+
+    fire_ids = {e.fire_id for e in entries}
+    min_acres: set[float] = set()
+    era: dict[int, tuple[str, str]] = {}  # fire year -> (LANDFIRE version, GOES satellite)
+    for path in sorted(configs.glob("experiment_*.yaml")):
+        cfg = yaml.safe_load(path.read_text()) or {}
+        mine = [f for f in cfg.get("fires") or [] if f["fire_id"] in fire_ids]
+        if not mine:
+            continue
+        sel = (cfg.get("_catalog") or {}).get("selection") or {}
+        if "min_final_acres" in sel:
+            min_acres.add(float(sel["min_final_acres"]))
+        tpl = yaml.safe_load((path.parent / cfg["template"]).read_text())
+        params = {ly["provider"]: ly.get("params") or {} for ly in tpl["layers"]}
+        lf = str(params.get("landfire_lfps", {}).get("version", "?"))
+        goes = str(params.get("goes_fdc", {}).get("satellite", "?"))
+        for f in mine:
+            era[int(f["fire_id"][:4])] = (lf, goes)
+    gaps: Counter[float] = Counter()
+    by_fire: dict[str, list[datetime]] = defaultdict(list)
+    for e in entries:
+        by_fire[e.fire_id].append(e.as_of)
+    for times in by_fire.values():
+        times.sort()
+        gaps.update(round((b - a).total_seconds() / 3600, 1) for a, b in pairwise(times))
+    step = gaps.most_common(1)[0][0] if gaps else None
+    year_test: list[str] = []
+    year_train: list[int] = []
+    if year_split is not None and year_split.exists():
+        meta = json.loads(year_split.read_text())
+        year_test = [str(g) for g in meta.get("test_groups") or []]
+        train = set(meta.get("train") or [])
+        year_train = sorted({e.year for e in entries if e.scene_id in train})
+    return {
+        "min_acres": min(min_acres) if min_acres else None,
+        "era": dict(sorted(era.items())),
+        "step_h": step,
+        "year_test": year_test,
+        "year_train": year_train,
+    }
+
+
+def _era_text(era: dict[int, tuple[str, str]], idx: int) -> str:
+    """'2020, 2021: LF2016; 2023: LF2022' for idx 0 (LANDFIRE) or 1 (GOES)."""
+    groups: dict[str, list[int]] = defaultdict(list)
+    for y, v in era.items():
+        groups[v[idx]].append(y)
+    return "; ".join(f"{_years(ys)}: {v}" for v, ys in groups.items())
+
+
 def write_results(
-    data: Path, index: Path, splits: dict[str, Path], learned: dict[str, Any], out: Path
+    data: Path,
+    index: Path,
+    splits: dict[str, Path],
+    learned: dict[str, Any],
+    out: Path,
+    configs: Path | None = None,
 ) -> None:
     entries = read_index(index)
+    facts = setup_facts(entries, configs or out.parent.parent / "configs", splits.get("year"))
+    acres = f"{facts['min_acres']:,.0f}" if facts["min_acres"] else "?"
+    step_h = facts["step_h"]
+    cadence = (
+        f"{step_h:g} h" if step_h is not None else "?"
+    )  # most common gap between a fire's scenes
+    lf_versions = sorted({v[0] for v in facts["era"].values()})
+    goes_sats = sorted({v[1] for v in facts["era"].values()})
+    lf_text = (
+        f"LANDFIRE {lf_versions[0]}"
+        if len(lf_versions) == 1
+        else f"LANDFIRE by fire year ({_era_text(facts['era'], 0)})"
+    )
+    year_text = (
+        f"train {_years(facts['year_train'])}, test {_years(facts['year_test'])}"
+        if facts["year_test"]
+        else "not run"
+    )
+    goes_text = ", ".join(s.replace("goes", "GOES-") for s in goes_sats) or "?"
+    if len(goes_sats) > 1:
+        goes_text += f" ({_era_text(facts['era'], 1)})"
+    if lf_versions == ["LF2016"]:
+        vintage_caveat = "LANDFIRE LF2016 predates 2017–2021 disturbances (partly covered by the fire-history layer)."
+    else:
+        vintage_caveat = (
+            f"LANDFIRE vintages differ by fire year ({_era_text(facts['era'], 0)}); each predates its fire year, "
+            "and older vintages miss recent disturbances (partly covered by the fire-history layer)."
+        )
+        if len(goes_sats) > 1:
+            vintage_caveat += (
+                f" The GOES-West satellite also changes ({_era_text(facts['era'], 1)})."
+            )
+        vintage_caveat += (
+            " Both are covariate shifts aligned with the held-out-year split "
+            "(partly the point of a forward-in-time test)."
+        )
     commit = subprocess.run(
         ["git", "rev-parse", "--short", "HEAD"],
         capture_output=True,
@@ -424,7 +530,7 @@ def write_results(
         "",
         "## Setup",
         "",
-        f"- **Fires:** {len({e.fire_id for e in entries})} western US wildfires from {years[0]}–{years[-1]} with final size ≥ 40,000 acres "
+        f"- **Fires:** {len({e.fire_id for e in entries})} western US wildfires from {years[0]}–{years[-1]} with final size ≥ {acres} acres "
         "(NIFC WFIGS catalogue), by fire region (GACC): "
         + ", ".join(
             f"{r} {n}"
@@ -434,7 +540,7 @@ def write_results(
             )
         )
         + ". Scene boxes are 20 km, centred on the point of origin.",
-        f"- **Scenes:** {len(entries)} scenes (60 m grid), with reference times every 48 h starting 24 h after discovery and running for up to 12 days.",
+        f"- **Scenes:** {len(entries)} scenes (60 m grid), with reference times every {cadence} starting 24 h after discovery and running for up to 12 days.",
         "- **Target:** VIIRS (S-NPP, standard processing) active-fire detections in (as_of, as_of+24 h]. "
         "Inputs use detections ≥ 3 h before as_of.",
         "- **Scored scenes:** only scenes with at least one burning cell at as_of are scored (the spread task), for every model alike. "
@@ -447,7 +553,7 @@ def write_results(
         "  - Dice, Brier, ECE (mean of per-scene ECE, probabilistic models only: for a 0/1 forecast ECE equals Brier), and boundary ASSD.",
         "  - Probabilistic predictions are thresholded at 0.5, except models that carry a decision threshold chosen on their training fires "
         "(`params.decision_threshold`, recorded per evaluation record).",
-        "- **Splits:** held-out fire (30 % of fires), held-out year (train 2020, test 2021), held-out region "
+        f"- **Splits:** held-out fire (30 % of fires), held-out year ({year_text}), held-out region "
         "(test on NWCC, Oregon/Washington; train on every other region). "
         "Train scenes within 20 km of any test scene are removed regardless of date (spatial-only buffer). "
         "A same-site fire one year earlier shares terrain, fuels and fire history with the test fire.",
@@ -461,7 +567,8 @@ def write_results(
         "(soft IoU) on each split's training fires; P = sigmoid((24 h - arrival) / tau). The same equations run "
         "live in the demo.",
         f"- **Reference model:** `{REF}` (current fire buffered by 480 m).",
-        "- **Inputs:** every input passed the as-of temporal checks. LANDFIRE LF2016 uses the condition-date policy and is flagged.",
+        f"- **Inputs:** every input passed the as-of temporal checks. {lf_text} uses the condition-date policy and is flagged. "
+        f"GOES fire detections: {goes_text}.",
         "",
         "## Results",
         "",
@@ -499,7 +606,8 @@ def write_results(
         "## Caveats",
         "",
         "- **Labels:** labels are VIIRS active-fire detections, not mapped perimeters. Cloud, smoke and overpass timing cause false negatives in the target.",
-        "- **Physics inputs:** physics models use dry-season moisture scenarios (dead 100 h from gridMET) and are not calibrated per fire. LANDFIRE LF2016 predates 2017–2021 disturbances (partly covered by the fire-history layer).",
+        "- **Physics inputs:** physics models use dry-season moisture scenarios (dead 100 h from gridMET) and are not calibrated per fire. "
+        + vintage_caveat,
         "- **Prithvi scale:** Prithvi was pre-trained at 30 m HLS; this experiment feeds 60 m Sentinel-2 reflectance, frozen, through 16 train-fitted PCA components.",
         "- **Sample size:** the dataset is small (tens of fires). The CIs are wide, and differences whose CI includes 0 should not be read as effects.",
         "- **Reproducibility:** GPU training (CUDA, Apple MPS) is fast but not bitwise reproducible; CPU runs are (tested). "

@@ -116,3 +116,45 @@ def test_make_parts_keeps_order_and_per_part_template(tmp_path: Path) -> None:
         mp.check_stable(parts, tmp_path)
     (idx / "index.jsonl").write_text(f'{{"fire_id": "{first[0]}"}}\n')
     mp.check_stable(parts, tmp_path)
+
+
+def test_results_setup_facts_follow_the_data(tmp_path: Path) -> None:
+    """RESULTS Setup text: threshold, cadence, vintages and year split come from the data."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import _era_text, setup_facts
+
+    templates = {"a": "experiment_template.yaml", "b": "experiment_template_2024.yaml"}
+    fires = {"a": ["2020-X-1", "2022-X-2"], "b": ["2024-Y-3"]}
+    for name, tpl in templates.items():
+        (tmp_path / tpl).write_text((CFG / tpl).read_text())
+        cfg = {
+            "template": tpl,
+            "fires": [{"fire_id": i} for i in fires[name]],
+            "_catalog": {"selection": {"min_final_acres": 20000.0 if name == "b" else 40000.0}},
+        }
+        (tmp_path / f"experiment_{name}.yaml").write_text(yaml.safe_dump(cfg))
+    entries = []
+    for fid in ["2020-X-1", "2022-X-2", "2024-Y-3"]:
+        t0 = datetime(int(fid[:4]), 8, 1, tzinfo=UTC)
+        for k in range(3):
+            t = t0 + timedelta(hours=24 * k)
+            entries.append(
+                SimpleNamespace(fire_id=fid, as_of=t, year=t.year, scene_id=f"{fid}__{k}")
+            )
+    split = tmp_path / "year.json"
+    split.write_text(
+        '{"test_groups": ["2024"], "train": ["2020-X-1__0", "2022-X-2__1"], "test": []}'
+    )
+    f = setup_facts(entries, tmp_path, split)
+    assert f["min_acres"] == 20000.0
+    assert f["step_h"] == 24.0
+    assert f["year_test"] == ["2024"] and f["year_train"] == [2020, 2022]
+    assert f["era"] == {
+        2020: ("LF2016", "goes17"),
+        2022: ("LF2016", "goes17"),
+        2024: ("LF2023", "goes18"),
+    }
+    assert _era_text(f["era"], 0) == "2020, 2022: LF2016; 2024: LF2023"
