@@ -89,11 +89,14 @@ first kill) and the resubmit command for unfinished tasks.
 
 Chain (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
 
-1. 35515 `download.sbatch --array=0-207%5` (CPU).
-2. 35522 `archive_experiment.sh 70fires` (after 35515 and the 70-fire 35057/35058).
-3. 35523 `physics.sbatch`: merge, splits, predictions.
-4. 35524 train (`features train spread`) and 35525 JEPA, A100, seeds 0-4, scale overrides.
-5. 35526 evaluate + report, 35527 ablate, 35528 JEPA probe (CPU).
+1. 35515 `download.sbatch --array=0-207%5` (CPU); task 111 lost at node start, rerun as 35837.
+   Seven tasks were requeued by Slurm after node-start failures (no log, no output): these are
+   the env-retrieval/boot failures above, not download kills.
+2. 35838 `check_dataset.py && archive_experiment.sh 70fires` (afterany on 35515/35837, afterok on
+   the 70-fire 35057/35058; refuses to archive if any part is missing or failed).
+3. 35839 `physics.sbatch`: merge, splits, predictions.
+4. 35840 train (`features train spread`) and 35841 JEPA, A100, seeds 0-4, scale overrides.
+5. 35842 evaluate + report, 35843 ablate, 35844 JEPA probe (CPU).
 
 If a download task fails or is killed, 35522 onwards stays pending (DependencyNeverSatisfied):
 resubmit the failed tasks, then resubmit 2-5 with the new dependency.
