@@ -1,6 +1,6 @@
 # HPC run status and next steps
 
-Last updated 2026-11-17. Update this file as steps complete.
+Last updated 2026-11-18. **Current state and next actions: `docs/HANDOFF_2026-11-18.md`.** Update this file as steps complete.
 
 ## Cluster facts
 
