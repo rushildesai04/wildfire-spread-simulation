@@ -66,9 +66,10 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
 2. JEPA (33654) and fusion_jepa (34151): done. JEPA probe (34209): done -> docs/JEPA_PROBE.md.
 3. STEPS="features train spread": node lost twice (33653, 34204), one launch held (34142);
    fire and year splits complete (35/35 runs each); 34663 lost its node after 23 min
-   (region at 23 of 50 run dirs, mid region/unet_s3); resumed as 35035 (held), then 35056.
-4. 35057 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 35056).
-5. 35058 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 35056).
+   (region at 23 of 50 run dirs, mid region/unet_s3); resumed as 35035 (held), then 35056,
+   which lost its node after 56 min (region at 30 of 50); resumed as 36580 (A100, 2026-11-18).
+4. 36581 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 36580; replaces 35057).
+5. 36582 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 36580; replaces 35058).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
@@ -87,19 +88,21 @@ progress to `data/logs/download/<job>_<task>.tsv`, and
 `uv run python scripts/hpc/download_progress.py` prints how far a run got (the threshold at the
 first kill) and the resubmit command for unfinished tasks.
 
-Chain (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
+Downloads: 35515 (+35837 for task 111) built all 208 parts. Parts 117-120 (four eastern New
+Mexico 2022 fires) failed with WindowError: the boxes lie east of the GOES-17 CONUS sector.
+Fixed in commit 204d588 (the goes_fire layer is recorded as missing, not a scene failure) and
+rebuilt by 36417; `check_dataset.py` now passes (all parts complete).
 
-1. 35515 `download.sbatch --array=0-207%5` (CPU); task 111 lost at node start, rerun as 35837.
-   Seven tasks were requeued by Slurm after node-start failures (no log, no output): these are
-   the env-retrieval/boot failures above, not download kills.
-2. 35838 `check_dataset.py && archive_experiment.sh 70fires` (afterany on 35515/35837, afterok on
-   the 70-fire 35057/35058; refuses to archive if any part is missing or failed).
-3. 35839 `physics.sbatch`: merge, splits, predictions.
-4. 35840 train (`features train spread`) and 35841 JEPA, A100, seeds 0-4, scale overrides.
-5. 35842 evaluate + report, 35843 ablate, 35844 JEPA probe (CPU).
+Chain v3 (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
 
-If a download task fails or is killed, 35522 onwards stays pending (DependencyNeverSatisfied):
-resubmit the failed tasks, then resubmit 2-5 with the new dependency.
+1. 36583 `check_dataset.py && archive_experiment.sh 70fires` (afterok on the 70-fire 36581/36582).
+2. 36584 `physics.sbatch`: merge, splits, predictions.
+3. 36585 train (`features train spread`) and 36586 JEPA, A100, seeds 0-4, scale overrides.
+4. 36587 evaluate + report, 36588 ablate, 36589 JEPA probe (CPU).
+
+If a job fails or loses its node, the later ones go DependencyNeverSatisfied: resubmit the
+failed step (exact submit lines: `sacct -j <id> -X -o SubmitLine%2000`), then the later steps
+with the new dependency.
 
 ## After the baseline reproduction (research work, `docs/NEXT_STEPS.md` item 4 onwards)
 
