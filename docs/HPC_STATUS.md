@@ -73,15 +73,30 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
 
-## Prepared, not started: scaled-up dataset (2020-2024, >= 20k acres, daily scenes)
+## In progress: scaled-up dataset (2020-2024, >= 20k acres, daily scenes), queued 2026-11-18
 
-Code and configs for `data/logs/claude_job/PLAN.md` sections 1-5 are committed (2026-11-17,
-headless job 35330; report: `data/logs/claude_job/REPORT.md`). 208 fires (70 + 138 new),
-parts ca_part00-207, held-out year = 2023-2024, out-of-core training stacks, D4 augmentation
-via `TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml`. The changes leave the
-70-fire chain above unchanged. Smoke build of one 2023 and one 2024 fire: job 35343 (see the
-report). Download/physics/GPU steps wait for review and for the 70-fire chain to finish
-(archive it to `data/archive/<date>_70fires/` first).
+Code and configs: `data/logs/claude_job/PLAN.md` sections 1-5, committed 2026-11-17 (headless
+job 35330; report `data/logs/claude_job/REPORT.md`). 208 fires (70 + 138 new), parts
+ca_part00-207, held-out year = 2023-2024, out-of-core training stacks, D4 augmentation via
+`TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml`. Smoke build: job 35343.
+
+Downloads: NYU HPC asks for downloads on the DTNs, but none is reachable from this cloud
+cluster (dtn/gdtn/dtn-1: no route; dtn.torch: no key login) or from the user's laptop
+(2026-11-18), so they run on CPU nodes as before. They may be killed: every task logs
+progress to `data/logs/download/<job>_<task>.tsv`, and
+`uv run python scripts/hpc/download_progress.py` prints how far a run got (the threshold at the
+first kill) and the resubmit command for unfinished tasks.
+
+Chain (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
+
+1. 35515 `download.sbatch --array=0-207%5` (CPU).
+2. 35522 `archive_experiment.sh 70fires` (after 35515 and the 70-fire 35057/35058).
+3. 35523 `physics.sbatch`: merge, splits, predictions.
+4. 35524 train (`features train spread`) and 35525 JEPA, A100, seeds 0-4, scale overrides.
+5. 35526 evaluate + report, 35527 ablate, 35528 JEPA probe (CPU).
+
+If a download task fails or is killed, 35522 onwards stays pending (DependencyNeverSatisfied):
+resubmit the failed tasks, then resubmit 2-5 with the new dependency.
 
 ## After the baseline reproduction (research work, `docs/NEXT_STEPS.md` item 4 onwards)
 
