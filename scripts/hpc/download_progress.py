@@ -93,6 +93,8 @@ def main() -> int:
             status[task] = f"killed ({st or 'SIGTERM'})"
         elif end:
             status[task] = "ok" if end[-1]["event"] == "end_rc0" else f"failed ({end[-1]['event']})"
+        elif st in ("RUNNING", "PENDING", "CONFIGURING", "COMPLETING"):
+            status[task] = f"running ({st})"
         else:
             status[task] = f"unfinished ({st or 'no sacct state'})"
 
@@ -101,9 +103,15 @@ def main() -> int:
         counts[s.split()[0]] += 1
     scenes = sum(int(r["scenes_ok"] or 0) for r in last.values())
     net = sum(int(r["net_read_mb"] or 0) for r in last.values())
+    now = datetime.now(UTC).replace(microsecond=0)
+    ends = {
+        t: now if status[t].startswith("running") else _t(rs[-1]["utc"])
+        for t, rs in by_task.items()
+    }
+    # starts sort before ends at the same second, so a task is live for at least an instant
     events = sorted(
-        [(_t(rs[0]["utc"]), 1) for rs in by_task.values()]
-        + [(_t(rs[-1]["utc"]), -1) for rs in by_task.values()]
+        [(_t(rs[0]["utc"]), 1) for rs in by_task.values()] + [(e, -1) for e in ends.values()],
+        key=lambda e: (e[0], -e[1]),
     )
     live = peak = 0
     for _, d in events:
@@ -136,7 +144,7 @@ def main() -> int:
         gb = net_k / 1024
         print(f"  by then: {len(upto)} task(s) started, {scenes_k} scene(s) ok, {gb:.1f} GB read")
         print(f"  {len(kills)} task(s) killed in total")
-    bad = sorted((t for t, s in status.items() if not s.startswith("ok")), key=int)
+    bad = sorted((t for t, s in status.items() if not s.startswith(("ok", "running"))), key=int)
     if bad:
         print(
             f"\nresubmit: sbatch --no-requeue --array={','.join(bad)}%5 scripts/hpc/download.sbatch"
