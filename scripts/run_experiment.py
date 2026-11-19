@@ -369,10 +369,16 @@ JEPA_EXTRA_INDEX: list[Path | None] = [None]
 """--jepa-extra-index: extra pretraining-only pool (jepa.pretrain extra_index)."""
 
 
-def _jepa_runs() -> list[str]:
-    """Run names of the JEPA_LEARNED models for every seed (and the chosen JEPA variant)."""
-    v = JEPA_VARIANT[0]
-    return [n + v if seed == 0 else f"{n}{v}_s{seed}" for n in JEPA_LEARNED for seed in SEEDS]
+def _jepa_runs(variants: tuple[str, ...] = ("", "_temporal")) -> list[str]:
+    """Run names of the JEPA_LEARNED models for every seed and JEPA variant. Evaluation lists
+    every variant (runs that do not exist are filtered out by the callers), so evaluating the
+    temporal variant never drops the default unet_jepa / fusion_jepa from the tables."""
+    return [
+        n + v if seed == 0 else f"{n}{v}_s{seed}"
+        for v in variants
+        for n in JEPA_LEARNED
+        for seed in SEEDS
+    ]
 
 
 def step_jepa() -> None:
