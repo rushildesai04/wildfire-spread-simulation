@@ -36,13 +36,30 @@ def _external_physics(
     )
 
 
-def _learned(run_dir: str, name: str = "learned", drop: list[str] | None = None) -> WildfireModel:
-    """Trained run directory; ``drop`` hides modalities of a fusion model (ablation)."""
+def _learned(
+    run_dir: str, name: str = "learned", drop: list[str] | None = None, calibrated: bool = False
+) -> WildfireModel:
+    """Trained run directory; ``drop`` hides modalities of a fusion model (ablation);
+    ``calibrated`` uses the run's validation-tuned threshold.json (learned/calibrate.py)."""
     try:
         from wildfire.modeling.learned.model import LearnedSceneModel
     except ImportError as exc:  # torch is an optional extra
         raise RuntimeError('learned models need PyTorch: pip install -e ".[learn]"') from exc
-    return LearnedSceneModel(run_dir=Path(run_dir), name=name, drop=tuple(drop or ()))
+    return LearnedSceneModel(
+        run_dir=Path(run_dir), name=name, drop=tuple(drop or ()), calibrated=calibrated
+    )
+
+
+def _learned_ensemble(
+    run_dirs: list[str], name: str = "learned_ensemble", calibrated: bool = False
+) -> WildfireModel:
+    """Mean probability of several trained runs (seeds); ``calibrated``: median of the
+    members' validation-tuned thresholds (learned/ensemble.py explains why not re-tuned)."""
+    from wildfire.modeling.learned.ensemble import LearnedEnsemble
+
+    return LearnedEnsemble(
+        run_dirs=tuple(Path(r) for r in run_dirs), name=name, calibrated=calibrated
+    )
 
 
 def _spread(run_dir: str, name: str | None = None) -> WildfireModel:
@@ -56,6 +73,7 @@ MODELS: dict[str, Callable[..., WildfireModel]] = {
     "persistence": PersistenceBaseline,
     "external_physics": _external_physics,
     "learned": _learned,
+    "learned_ensemble": _learned_ensemble,
     "spread": _spread,
 }
 

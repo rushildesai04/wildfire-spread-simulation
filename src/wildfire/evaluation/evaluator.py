@@ -22,12 +22,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
-from scipy import ndimage
 
 from wildfire.core.prediction import ModelFamily, PredictionKind, SpatialPrediction
 from wildfire.core.scene import WildfireScene
+from wildfire.core.scoring import FAR_FROM_FIRE_M, scoring_domains
 from wildfire.evaluation.metrics import (
     binary_metrics,
     boundary_distances,
@@ -70,8 +69,7 @@ class EvaluationRecord(BaseModel):
     """Flags of the inputs each model used (e.g. temporal exemptions) carried for filtering."""
 
 
-FAR_FROM_FIRE_M = 500.0
-"""Cells beyond this distance from the current fire form the far_* (spread-only) domain."""
+__all__ = ["DEFAULT_THRESHOLD", "FAR_FROM_FIRE_M", "EvaluationRecord", "evaluate"]
 
 
 def _decision_threshold(p: SpatialPrediction, default: float) -> float:
@@ -110,29 +108,12 @@ def evaluate(
         if m.grid != spec.grid:
             raise ValueError(f"prediction {m.model_name} is not on the scene grid")
 
-    target = scene.target_for_horizon(horizon, target_layer)
-    truth = target.data[0].astype(bool)
-    domain = target.valid[0].copy()
-    for p in predictions:
-        domain &= np.isfinite(p.values)
-
-    current = None
-    if current_fire_layer is not None:
-        layer = scene.inputs().get(current_fire_layer)
-        if layer is None:
-            raise KeyError(f"current fire layer '{current_fire_layer}' not in scene inputs")
-        current = layer.data[0].astype(bool)
-        new_domain = domain & layer.valid[0] & ~current
-        # Spread-isolating domain (2026-11-09, review F-5): VIIRS footprints are boxes of
-        # ~190-400 m half-width, so cells within a footprint of the current fire are "new"
-        # mostly through detection geometry. Cells farther than FAR_FROM_FIRE_M need real
-        # spread to burn; a fixed buffer of footprint size scores ~0 there.
-        dist_m = (
-            ndimage.distance_transform_edt(~current) * spec.grid.resolution_m
-            if current.any()
-            else np.full(current.shape, np.inf)
-        )
-        far_domain = new_domain & (dist_m > FAR_FROM_FIRE_M)
+    # Shared with learned-model threshold calibration (core/scoring.py).
+    doms = scoring_domains(
+        scene, horizon, [p.values for p in predictions], target_layer, current_fire_layer
+    )
+    truth, domain, current = doms.truth, doms.domain, doms.current
+    new_domain, far_domain = doms.new, doms.far
 
     records = []
     inputs = scene.inputs()
@@ -153,6 +134,7 @@ def evaluate(
         )
         metrics.update(boundary_distances(truth & domain, hard & domain, spec.grid.resolution_m))
         if current is not None:
+            assert new_domain is not None and far_domain is not None
             metrics.update(binary_metrics(truth[new_domain], hard[new_domain], prefix="new_"))
             metrics["new_n_eval_pixels"] = int(new_domain.sum())
             metrics.update(binary_metrics(truth[far_domain], hard[far_domain], prefix="far_"))
@@ -171,7 +153,7 @@ def evaluate(
                 model_version=p.meta.model_version,
                 model_family=p.meta.model_family,
                 prediction_kind=p.meta.kind,
-                target_layer=target.meta.name,
+                target_layer=doms.target_name,
                 current_fire_layer=current_fire_layer,
                 threshold=thr,
                 n_eval_pixels=int(domain.sum()),

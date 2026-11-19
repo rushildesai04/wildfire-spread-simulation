@@ -14,7 +14,9 @@ Training checkpoints every epoch (``checkpoint.py``); calling ``train`` again on
 interrupted run directory resumes after the last finished epoch, bitwise identical on CPU.
 
 The run directory holds ``model.pt`` (state dict), ``run.json`` (config, channel names,
-scene/fire lists, per-epoch metrics, software versions, seed) and ``norm.json``.
+scene/fire lists, per-epoch metrics, software versions, seed), ``norm.json`` and, when there
+are validation fires, ``threshold.json`` (validation-tuned decision threshold, used only by
+``LearnedSceneModel(calibrated=True)``; see calibrate.py).
 """
 
 from __future__ import annotations
@@ -429,5 +431,14 @@ def _train(
     }
     (out_dir / "run.json").write_text(json.dumps(run, indent=2))
     clear_checkpoint(out_dir)
+    if val_entries:
+        # Validation-tuned decision threshold (opt-in at inference: calibrated=True). A
+        # failure here must not lose a finished run: log it; `calibrate` can be rerun.
+        from wildfire.modeling.learned.calibrate import calibrate_run
+
+        try:
+            calibrate_run(out_dir, data_root, Path(index_path))
+        except Exception:
+            log.exception("threshold calibration of %s failed (run is kept)", out_dir)
     log.info("run written to %s", out_dir)
     return out_dir

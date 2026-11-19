@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 
 PATH_KEYS = ("workdir", "run_dir")
+PATH_LIST_KEYS = ("run_dirs",)
 
 
 def resolve_config_paths(params: dict[str, object], base: Path) -> dict[str, object]:
@@ -36,6 +37,15 @@ def resolve_config_paths(params: dict[str, object], base: Path) -> dict[str, obj
         v = out.get(key)
         if isinstance(v, str) and not Path(v).is_absolute():
             out[key] = os.path.normpath(base / v)
+    for key in PATH_LIST_KEYS:
+        vs = out.get(key)
+        if isinstance(vs, list):
+            out[key] = [
+                os.path.normpath(base / v)
+                if isinstance(v, str) and not Path(v).is_absolute()
+                else v
+                for v in vs
+            ]
     cmd = out.get("command")
     if isinstance(cmd, list):
         out["command"] = [
@@ -161,6 +171,24 @@ def _features(args: argparse.Namespace) -> int:
     return 0
 
 
+def _calibrate(args: argparse.Namespace) -> int:
+    from wildfire.modeling.learned.calibrate import THRESHOLD_FILE, calibrate_run, load_threshold
+    from wildfire.modeling.learned.model import LearnedSceneModel
+
+    root = DataPaths.from_env(args.data_dir).root
+    for run in args.run:
+        if not args.force and (run / THRESHOLD_FILE).exists():
+            try:
+                load_threshold(run, LearnedSceneModel(run_dir=run).version)
+                log.info("calibrate %s: up to date", run)
+                continue
+            except ValueError:
+                log.info("calibrate %s: stale threshold.json, recomputing", run)
+        out = calibrate_run(run, root, args.index)
+        print(f"{run}: threshold {out['threshold']:.3f} ({out['selection']})")
+    return 0
+
+
 def _jepa_features(args: argparse.Namespace) -> int:
     from wildfire.modeling.learned.features import jepa_dir
     from wildfire.modeling.learned.jepa import extract_features
@@ -231,8 +259,18 @@ def main(argv: list[str] | None = None) -> int:
     pjf.add_argument("--run", required=True, type=Path, help="pretrain-jepa run directory")
     pjf.add_argument("--index", required=True, type=Path)
     pjf.add_argument("--name", required=True, help="output: <data>/features/jepa/<name>/")
+    pc = sub.add_parser(
+        "calibrate",
+        help="validation-tuned decision threshold for learned runs -> <run>/threshold.json",
+    )
+    pc.add_argument("--run", required=True, nargs="+", type=Path, help="run directories")
+    pc.add_argument("--index", type=Path, help="default: the index in each run.json")
+    pc.add_argument("--force", action="store_true", help="recompute existing threshold.json")
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
+
+    if args.command == "calibrate":
+        return _calibrate(args)
 
     if args.command == "predict-index":
         return _predict_index(args, parser)
