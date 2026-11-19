@@ -47,6 +47,8 @@ BASELINE_ROWS = [
     "front_logistic_traj",
     "ours_ca",
 ]
+BASELINE_REF = {"front_logistic_traj": "front_logistic"}
+"""Baselines tested against a reference baseline (same model without the new inputs)."""
 VARIANTS = [
     ("", "seed avg"),
     ("_cal", "calibrated"),
@@ -108,7 +110,8 @@ def _split_tables(data: Path, split: str) -> list[str]:
     rows: list[tuple[str, str, str]] = []  # (label, model name, uncalibrated reference or "")
     for b in BASELINE_ROWS:
         if name(b) in names:
-            rows.append((b, name(b), ""))
+            ref = BASELINE_REF.get(b)
+            rows.append((b, name(b), name(ref) if ref and name(ref) in names else ""))
     for fam in learned:
         for v, label in VARIANTS:
             m = f"{fam}{v}{sfx}"
@@ -128,7 +131,7 @@ def _split_tables(data: Path, split: str) -> list[str]:
         return f"{t['diff']:+.3f} (p {t['p']:.3f}, p_Holm {h:.3f})"
 
     out += [
-        "| model | new-burn IoU | far-front IoU | IoU | ASSD (m) | Brier | Δ vs persistence+480 m | Δ vs uncalibrated seed avg |",
+        "| model | new-burn IoU | far-front IoU | IoU | ASSD (m) | Brier | Δ vs persistence+480 m | Δ vs reference (uncalibrated seed avg; front_logistic for _traj) |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for i, (label, m, _) in enumerate(rows):
