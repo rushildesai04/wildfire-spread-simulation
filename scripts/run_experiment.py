@@ -74,8 +74,8 @@ LEARNED = {
 }
 OPTIONAL_LEARNED = {
     # opt-in (--with-models): fire trajectory inputs (fire_progression layer)
-    "unet_traj": ("train_unet", "tensor_engineered_traj"),
-    "fusion_traj": ("train_fusion", "tensor_engineered_traj"),
+    "unet_traj": ("train_unet_traj", "tensor_engineered_traj"),
+    "fusion_traj": ("train_fusion_traj", "tensor_engineered_traj"),
 }
 BASELINES = ["persistence", "persistence_buf480m"]
 SPREAD = {
