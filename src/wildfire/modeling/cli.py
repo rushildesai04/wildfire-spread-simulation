@@ -129,6 +129,8 @@ def _fit_spread(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
 
     if args.physics_model and args.kind != "logistic":
         parser.error("--physics-model applies to --kind logistic only")
+    if args.features != "base" and args.kind != "logistic":
+        parser.error("--features applies to --kind logistic only")
     root = DataPaths.from_env(args.data_dir).root
     fd = load_fit_data(root, args.index, args.split, args.horizon_h)
     if args.kind == "ca":
@@ -141,7 +143,9 @@ def _fit_spread(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             cfg = replace(cfg, iterations=args.iterations)
         run = fit_ca(fd, args.name, cfg)
     elif args.kind == "logistic":
-        run = fit_logistic(fd, args.name, physics_model=args.physics_model)
+        run = fit_logistic(
+            fd, args.name, physics_model=args.physics_model, trajectory=args.features == "traj"
+        )
     else:
         run = fit_capsule(fd, args.name, wind=args.kind == "wind_buffer")
     path = write_run(run, args.out)
@@ -239,6 +243,12 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--name", required=True, help="model_name written on predictions")
     ps.add_argument("--horizon-h", type=float, required=True)
     ps.add_argument("--physics-model", help="logistic only: stored physics prediction to use")
+    ps.add_argument(
+        "--features",
+        choices=["base", "traj"],
+        default="base",
+        help="logistic only: traj adds fire-trajectory features (fire_progression layer)",
+    )
     ps.add_argument("--out", required=True, type=Path, help="run directory")
     ps.add_argument("--device", default="cpu", help="ca only: torch device (cpu is reproducible)")
     ps.add_argument("--iterations", type=int, help="ca only: optimisation steps")

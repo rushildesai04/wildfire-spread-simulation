@@ -159,7 +159,12 @@ def _irls(
 
 
 def fit_logistic(
-    fd: FitData, name: str, physics_model: str | None = None, l2_rel: float = 1e-4, seed: int = 0
+    fd: FitData,
+    name: str,
+    physics_model: str | None = None,
+    l2_rel: float = 1e-4,
+    seed: int = 0,
+    trajectory: bool = False,
 ) -> dict[str, Any]:
     rng = np.random.default_rng(seed)
     xs, ys, ws = [], [], []
@@ -170,7 +175,7 @@ def fit_logistic(
         phys = (
             physics_map(fd.root, e.scene_id, physics_model, fd.horizon_h) if physics_model else None
         )
-        x, names = spread_features(inp, phys)
+        x, names = spread_features(inp, phys, trajectory)
         truth, tvalid = _target(scene, fd.horizon_h)
         burning, fvalid = current_fire(inp)
         dist_km, _, _ = fire_geometry(burning, inp.spec.grid.resolution_m)
@@ -202,6 +207,7 @@ def fit_logistic(
         "intercept": intercept,
         "physics_model": physics_model,
         "l2_rel": l2_rel,
+        **({"trajectory": True} if trajectory else {}),
     }
     # Threshold selection on training fires (second pass: full-scene probabilities).
     per_t: dict[float, dict[str, list[float]]] = {float(t): defaultdict(list) for t in THRESHOLDS}
@@ -210,7 +216,7 @@ def fit_logistic(
         phys = (
             physics_map(fd.root, e.scene_id, physics_model, fd.horizon_h) if physics_model else None
         )
-        x, _ = spread_features(inp, phys)
+        x, _ = spread_features(inp, phys, trajectory)
         z = np.tensordot(coef / std, x.astype(np.float64), axes=1)
         prob = sigmoid(z + intercept - float(np.dot(coef, mean / std)))
         truth, tvalid = _target(scene, fd.horizon_h)
