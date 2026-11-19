@@ -10,6 +10,8 @@
 #SBATCH --mem=8G
 #SBATCH --time=01:00:00
 #SBATCH --output=data/logs/slurm/%x-%j.out
+#SBATCH --requeue  # course rule (cloud bursting): nodes are reclaimed; every step resumes
+#SBATCH --open-mode=append  # a requeued run appends to its log instead of truncating it
 
 cd "${SLURM_SUBMIT_DIR:-.}"
 source scripts/hpc/env.sh

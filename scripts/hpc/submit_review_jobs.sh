@@ -13,6 +13,9 @@
 #   evaluate        afterok on all of the above: ensembles + evaluation (cal/ens variants)
 #   ablate          afterok on the train jobs: fusion ablations incl. weather
 # Afterwards (login node, light): python scripts/make_explore.py
+# Course cluster (HPC Cloud Bursting): GPU nodes idle (< low utilisation) for 20 min are shut
+# down, so CPU-only work (evaluate, ablate) runs on the CPU partition; every job script has
+# #SBATCH --requeue and every step resumes from checkpoints / skips finished runs.
 #
 # Settings (environment): SEEDS (default "0 1 2 3 4"), JEPA_SEEDS ("0 1 2"), SPLITS
 # ("fire year region"), GPU_PARTITION ("g2-standard-12"), JEPA_EXTRA_INDEX (optional extra
@@ -30,6 +33,10 @@ fi
 # shellcheck disable=SC1091
 source scripts/hpc/site.sh
 unset SLURM_GET_USER_ENV  # OOD sessions set it; jobs then get held (docs/HPC_STATUS.md)
+if [ -z "${SBATCH_ACCOUNT:-}" ]; then
+    echo "error: SBATCH_ACCOUNT empty; set it in scripts/hpc/site.sh (course: csci_ga_2271-2026fa)" >&2
+    exit 1
+fi
 
 SEEDS="${SEEDS:-0 1 2 3 4}"
 JEPA_SEEDS="${JEPA_SEEDS:-0 1 2}"
