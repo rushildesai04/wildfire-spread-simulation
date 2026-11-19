@@ -76,6 +76,12 @@ OPTIONAL_LEARNED = {
     # opt-in (--with-models): fire trajectory inputs (fire_progression layer)
     "unet_traj": ("train_unet_traj", "tensor_engineered_traj"),
     "fusion_traj": ("train_fusion_traj", "tensor_engineered_traj"),
+    # opt-in (--with-models), review 2026-11-19: spread-aligned training (M1) and additive /
+    # gated fusion (M2). Each differs from its control (unet / fusion) in those fields only.
+    "unet_spread": ("train_unet_spread", "tensor_engineered"),
+    "fusion_spread": ("train_fusion_spread", "tensor_engineered"),
+    "fusion_gated": ("train_fusion_gated", "tensor_engineered"),
+    "fusion_gated_spread": ("train_fusion_gated_spread", "tensor_engineered"),
 }
 BASELINES = ["persistence", "persistence_buf480m"]
 SPREAD = {
@@ -91,6 +97,8 @@ SPREAD = {
 OPTIONAL_SPREAD = {
     # opt-in (--with-models): front_logistic plus fire-trajectory features
     "front_logistic_traj": ["--kind", "logistic", "--features", "traj"],
+    # opt-in, review 2026-11-19: ours_ca v2 (MLP rate field, growth drift, far-front loss)
+    "ours_ca_v2": ["--kind", "ca", "--ca-config", str(CFG / "experiment" / "ca_v2.yaml")],
 }
 VARIANTS: list[str] = []
 """--variants: 'cal' (validation-tuned thresholds), 'ens' (seed ensembles) in evaluate."""
@@ -321,7 +329,7 @@ def step_spread() -> None:
                         "--split",
                         str(split_path),
                         *fit_args,
-                        *(["--device", _ca_device()] if name == "ours_ca" else []),
+                        *(["--device", _ca_device()] if name.startswith("ours_ca") else []),
                         "--name",
                         f"{name}-{split}",
                         "--horizon-h",
@@ -353,9 +361,18 @@ JEPA_LEARNED = {"unet_jepa": "train_unet_jepa", "fusion_jepa": "train_fusion_jep
 """Downstream models on JEPA features (trained by step jepa; tensor_optical + JEPA PCA)."""
 
 
+JEPA_VARIANT: list[str] = [""]
+"""--jepa-variant temporal -> "_temporal": configs/experiment/jepa_temporal.yaml, run dirs
+jepa_temporal*, features <split>_temporal*, downstream unet_jepa_temporal / fusion_jepa_temporal
+(review 2026-11-19). Never overwrites the default JEPA's outputs."""
+JEPA_EXTRA_INDEX: list[Path | None] = [None]
+"""--jepa-extra-index: extra pretraining-only pool (jepa.pretrain extra_index)."""
+
+
 def _jepa_runs() -> list[str]:
-    """Run names of the JEPA_LEARNED models for every seed."""
-    return [n if seed == 0 else f"{n}_s{seed}" for n in JEPA_LEARNED for seed in SEEDS]
+    """Run names of the JEPA_LEARNED models for every seed (and the chosen JEPA variant)."""
+    v = JEPA_VARIANT[0]
+    return [n + v if seed == 0 else f"{n}{v}_s{seed}" for n in JEPA_LEARNED for seed in SEEDS]
 
 
 def step_jepa() -> None:
@@ -370,15 +387,16 @@ def step_jepa() -> None:
         name: yaml.safe_load((CFG / "experiment" / f"{cfg}.yaml").read_text())
         for name, cfg in JEPA_LEARNED.items()
     }
-    jepa_cfg = yaml.safe_load((CFG / "experiment" / "jepa.yaml").read_text())
+    v = JEPA_VARIANT[0]
+    jepa_cfg = yaml.safe_load((CFG / "experiment" / f"jepa{v}.yaml").read_text())
     n = len(read_index(INDEX))
     for split, split_path in SPLITS.items():
         for seed in SEEDS:
             suffix = "" if seed == 0 else f"_s{seed}"
-            run = _run_dir(split, "jepa" + suffix)
+            run = _run_dir(split, "jepa" + v + suffix)
             if not (run / "run.json").exists():
                 log.info("pretrain-jepa %s seed %d", split, seed)
-                jcfg = DATA / "logs" / f"jepa_{split}{suffix}.yaml"
+                jcfg = DATA / "logs" / f"jepa{v}_{split}{suffix}.yaml"
                 jcfg.write_text(yaml.safe_dump({**jepa_cfg, "seed": seed}, sort_keys=False))
                 _model_cli(
                     [
@@ -393,9 +411,14 @@ def step_jepa() -> None:
                         str(jcfg),
                         "--out",
                         str(run),
+                        *(
+                            ["--extra-index", str(JEPA_EXTRA_INDEX[0])]
+                            if JEPA_EXTRA_INDEX[0] is not None
+                            else []
+                        ),
                     ]
                 )
-            feats_name = split + suffix
+            feats_name = split + v + suffix
             feats = DATA / "features" / "jepa" / feats_name
             if len(list(feats.glob("*.npz"))) < n:
                 _model_cli(
@@ -410,6 +433,7 @@ def step_jepa() -> None:
                     ]
                 )
             for model, template in templates.items():
+                model = model + v
                 out = _run_dir(split, model + suffix)
                 if (out / "run.json").exists():
                     log.info("train %s/%s%s: already done", split, model, suffix)
@@ -611,6 +635,8 @@ def step_evaluate() -> None:
 
 
 ABLATE = ["fusion", "fusion_optical", "fusion_jepa"]
+ABLATE_WEATHER: list[bool] = [False]
+"""--ablate-weather: also hide the FiLM weather conditioning (review F3)."""
 """Fusion models whose modalities are hidden one at a time at inference (step ablate)."""
 
 
@@ -625,7 +651,10 @@ def _ablation_runs(split: str) -> dict[str, tuple[Path, str]]:
                 log.warning("ablate: %s/%s not trained, skipped", split, base + suffix)
                 continue
             layout = json.loads((run / "run.json").read_text())["modality_layout"]
-            for m in layout["names"]:
+            names = list(layout["names"])
+            if ABLATE_WEATHER[0] and layout.get("weather"):
+                names.append("weather")
+            for m in names:
                 out[f"{base}_drop_{m}{suffix}-{split}"] = (run, m)
     return out
 
@@ -725,6 +754,23 @@ def main() -> int:
         help="opt-in models added to train / spread / evaluate",
     )
     ap.add_argument(
+        "--jepa-variant",
+        choices=["default", "temporal"],
+        default="default",
+        help="step jepa: temporal = future-latent objective (experiment/jepa_temporal.yaml)",
+    )
+    ap.add_argument(
+        "--jepa-extra-index",
+        type=Path,
+        default=None,
+        help="step jepa: extra pretraining-only pool (refused if near val/test fires)",
+    )
+    ap.add_argument(
+        "--ablate-weather",
+        action="store_true",
+        help="ablate: also hide the weather FiLM conditioning of fusion models",
+    )
+    ap.add_argument(
         "--seeds",
         nargs="+",
         type=int,
@@ -743,9 +789,16 @@ def main() -> int:
         for k in [k for k in SPLITS if k not in args.splits]:
             del SPLITS[k]
     VARIANTS[:] = args.variants
+    ABLATE_WEATHER[0] = args.ablate_weather
+    JEPA_VARIANT[0] = "" if args.jepa_variant == "default" else f"_{args.jepa_variant}"
+    JEPA_EXTRA_INDEX[0] = args.jepa_extra_index
+    if JEPA_VARIANT[0] and f"fusion_jepa{JEPA_VARIANT[0]}" not in ABLATE:
+        ABLATE.append(f"fusion_jepa{JEPA_VARIANT[0]}")
     for m in args.with_models:
         if m in OPTIONAL_LEARNED:
             LEARNED[m] = OPTIONAL_LEARNED[m]
+            if OPTIONAL_LEARNED[m][0].startswith("train_fusion") and m not in ABLATE:
+                ABLATE.append(m)
         else:
             SPREAD[m] = OPTIONAL_SPREAD[m]
     if args.train_overrides is not None:

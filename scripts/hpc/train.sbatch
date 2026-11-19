@@ -12,6 +12,8 @@
 # Opt-in (docs/EXPLORE_2026-11.md): SPLITS="fire year" restricts the splits, WITH="unet_traj
 # fusion_traj" adds opt-in models (run_experiment.py --with-models), e.g.
 #   sbatch --export=ALL,STEPS="train",SEEDS="0 1 2 3 4",SPLITS="fire year",WITH="unet_traj fusion_traj" ...
+# EXTRA_ARGS passes further run_experiment.py flags (review 2026-11-19), e.g.
+#   EXTRA_ARGS="--jepa-variant temporal" or EXTRA_ARGS="--ablate-weather"
 #SBATCH --job-name=wf-train
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -27,4 +29,4 @@ nvidia-smi || true
 # shellcheck disable=SC2086
 python scripts/run_experiment.py --steps ${STEPS:-features train spread evaluate report} \
   --seeds ${SEEDS:-0} ${TRAIN_OVERRIDES:+--train-overrides "$TRAIN_OVERRIDES"} \
-  ${SPLITS:+--splits $SPLITS} ${WITH:+--with-models $WITH}
+  ${SPLITS:+--splits $SPLITS} ${WITH:+--with-models $WITH} ${EXTRA_ARGS:-}

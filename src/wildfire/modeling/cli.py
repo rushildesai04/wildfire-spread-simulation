@@ -138,7 +138,10 @@ def _fit_spread(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
 
         from wildfire.modeling.spread.ca_train import CATrainConfig, fit_ca
 
-        cfg = CATrainConfig(horizon_h=args.horizon_h, device=args.device)
+        extra = yaml.safe_load(args.ca_config.read_text()) if args.ca_config else {}
+        if not isinstance(extra, dict) or {"horizon_h", "device"} & set(extra):
+            parser.error("--ca-config: a mapping of CATrainConfig fields (not horizon_h/device)")
+        cfg = CATrainConfig(horizon_h=args.horizon_h, device=args.device, **extra)
         if args.iterations:
             cfg = replace(cfg, iterations=args.iterations)
         run = fit_ca(fd, args.name, cfg)
@@ -252,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--out", required=True, type=Path, help="run directory")
     ps.add_argument("--device", default="cpu", help="ca only: torch device (cpu is reproducible)")
     ps.add_argument("--iterations", type=int, help="ca only: optimisation steps")
+    ps.add_argument("--ca-config", type=Path, help="ca only: YAML of CATrainConfig fields (v2)")
     pf = sub.add_parser(
         "features", help="precompute frozen Prithvi tokens for an index (needs [learn])"
     )
@@ -265,6 +269,11 @@ def main(argv: list[str] | None = None) -> int:
     pj.add_argument("--tensor-spec", required=True, type=Path, help="must define modalities")
     pj.add_argument("--config", required=True, type=Path, help="JEPAConfig YAML")
     pj.add_argument("--out", required=True, type=Path, help="run directory")
+    pj.add_argument(
+        "--extra-index",
+        type=Path,
+        help="extra pretraining-only pool (refused if it overlaps val/test fires or areas)",
+    )
     pjf = sub.add_parser("jepa-features", help="per-patch JEPA encoder features for an index")
     pjf.add_argument("--run", required=True, type=Path, help="pretrain-jepa run directory")
     pjf.add_argument("--index", required=True, type=Path)
@@ -299,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
                 TensorSpec.model_validate(yaml.safe_load(args.tensor_spec.read_text())),
                 JEPAConfig.model_validate(yaml.safe_load(args.config.read_text())),
                 args.out,
+                extra_index=args.extra_index,
             )
         )
         return 0

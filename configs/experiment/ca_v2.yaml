@@ -1,0 +1,6 @@
+# ours_ca v2 (review 2026-11-19; scripts/run_experiment.py --with-models ours_ca_v2).
+# Same arrival-time automaton as ours_ca (v1), plus:
+rate_model: mlp     # per-cell MLP residual on the log rate of spread (zero-init: starts at v1)
+mlp_hidden: 16
+use_growth: true    # drift along the recent growth direction (needs the fire_progression layer)
+far_weight: 0.5     # extra soft-IoU term on new cells > 500 m from the current fire

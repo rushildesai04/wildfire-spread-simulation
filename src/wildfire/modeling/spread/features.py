@@ -79,6 +79,38 @@ FRONT_SLACK_H = 6.0
 """Detections within this many hours of the scene's newest detection form the 'front'."""
 
 
+GROWTH_SCALE_M = 5000.0
+"""Growth displacement (centroid shift over the lookback) at which the growth signal saturates."""
+
+
+def growth_vector(inputs: SceneInputs) -> tuple[float, float]:
+    """Recent fire-growth direction (east, north) scaled to [0, 1] by displacement: centroid
+    of the newest detection window minus centroid of the older windows of ``fire_progression``
+    (same construction as TRAJECTORY_FEATURES' growth terms). (0, 0) without the layer or
+    without both recent and older detections. Admissible: built from detections <= as_of."""
+    lay = inputs.get(PROGRESSION_LAYER)
+    if lay is None:
+        return 0.0, 0.0
+    names = [b.name for b in lay.meta.bands]
+    windows = [i for i, n in enumerate(names) if n.startswith("detected_")]
+    if len(windows) < 2:
+        return 0.0, 0.0
+    recent = (lay.data[windows[0]] > 0.5) & lay.valid[windows[0]]
+    older = np.any(lay.data[windows[1:]] > 0.5, axis=0)
+    if not recent.any() or not older.any():
+        return 0.0, 0.0
+    res = inputs.spec.grid.resolution_m
+    rr, cc = np.nonzero(recent)
+    ro, co = np.nonzero(older)
+    gx = float(cc.mean() - co.mean()) * res
+    gy = -float(rr.mean() - ro.mean()) * res
+    g = float(np.hypot(gx, gy))
+    if g <= res:
+        return 0.0, 0.0
+    k = min(g / GROWTH_SCALE_M, 1.0) / g
+    return gx * k, gy * k
+
+
 def trajectory_features(
     inputs: SceneInputs, burning: np.ndarray, near_1p5km: np.ndarray
 ) -> list[np.ndarray]:

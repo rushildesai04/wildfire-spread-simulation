@@ -23,7 +23,9 @@ def test_traj_spec_adds_only_fire_progression() -> None:
     traj = TensorSpec.model_validate(_load("tensor_engineered_traj"))
     extra = [c for c in traj.channels if c not in base.channels]
     assert [c for c in traj.channels if c in base.channels] == list(base.channels)
-    assert {c.layer for c in extra} == {"fire_progression"} and len(extra) == 6
+    assert {c.layer for c in extra} == {"fire_progression"} and len(extra) == 5
+    # detected_3_24h duplicates active_fire's window (review 2026-11-19 F6)
+    assert "detected_3_24h" not in {c.band for c in extra}
     assert traj.modalities["fire"] == (*base.modalities["fire"], "fire_progression")
     assert {k: v for k, v in traj.modalities.items() if k != "fire"} == {
         k: v for k, v in base.modalities.items() if k != "fire"

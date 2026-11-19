@@ -18,8 +18,9 @@
   class SpreadCA {
     /** a: Float32Array per-cell log rate (bias + w.f); se/sn: Float32Array tan(slope) * upslope
      *  unit vector; params: {b_wind_speed, b_wind_align, b_slope, dt_h, n_inner, tau_h}. */
-    constructor({ h, w, res, a, se, sn, params }) {
-      Object.assign(this, { h, w, res, a, se, sn, params });
+    constructor({ h, w, res, a, se, sn, params, growth = [0, 0] }) {
+      // growth: recent growth direction (east, north) in [0, 1] (ours_ca v2; [0, 0] for v1)
+      Object.assign(this, { h, w, res, a, se, sn, params, growth });
       this.n = h * w;
       this.units = travelUnits(res);
       this.T = new Float32Array(this.n).fill(Infinity); // ignition time, hours
@@ -57,7 +58,9 @@
       const speed = Math.hypot(u, v);
       for (let d = 0; d < 8; d++) {
         const { e, n, len } = this.units[d];
-        const c = bws * speed + bwa * (u * e + v * n) + this.aOffset;
+        const bgr = this.params.b_growth || 0;
+        const c = bws * speed + bwa * (u * e + v * n) + this.aOffset
+          + bgr * (this.growth[0] * e + this.growth[1] * n);
         const tr = this.travel[d], a = this.a, se = this.se, sn = this.sn;
         for (let i = 0; i < this.n; i++) {
           tr[i] = len / Math.exp(Math.min(a[i] + c + bsl * (se[i] * e + sn[i] * n), LOGIT_CAP));

@@ -73,3 +73,20 @@ def has_current_fire(scene: WildfireScene, current_fire_layer: str = "active_fir
     """True if the scene burns at as_of (``--require-current-fire``: the spread task)."""
     cur = scene.inputs().get(current_fire_layer)
     return cur is not None and bool(cur.data[0][cur.valid[0]].any())
+
+
+def average_precision(scores: np.ndarray, labels: np.ndarray) -> float | None:
+    """Average precision (area under the step precision-recall curve, sklearn's definition)
+    of ``scores`` for boolean ``labels``; None without positives."""
+    labels = labels.astype(bool)
+    n_pos = int(labels.sum())
+    if n_pos == 0:
+        return None
+    order = np.argsort(-scores, kind="mergesort")
+    s, lab = scores[order], labels[order]
+    tp = np.cumsum(lab)
+    # one PR point per distinct score (ties form a single step)
+    last = np.r_[np.flatnonzero(np.diff(s)), len(s) - 1]
+    tp, k = tp[last], last + 1
+    precision, recall = tp / k, tp / n_pos
+    return float(np.sum(np.diff(np.r_[0.0, recall]) * precision))

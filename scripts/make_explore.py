@@ -55,7 +55,7 @@ VARIANTS = [
     ("_ens", "ensemble"),
     ("_ens_cal", "ens + cal"),
 ]
-METRICS = ("new_iou", "far_iou", "iou", "assd_m", "brier")
+METRICS = ("new_iou", "far_iou", "new_ap", "new_area_ratio", "iou", "assd_m", "brier")
 
 
 def _fire_mean(recs: list[Any], metric: str) -> dict[str, float]:
@@ -131,8 +131,8 @@ def _split_tables(data: Path, split: str) -> list[str]:
         return f"{t['diff']:+.3f} (p {t['p']:.3f}, p_Holm {h:.3f})"
 
     out += [
-        "| model | new-burn IoU | far-front IoU | IoU | ASSD (m) | Brier | Δ vs persistence+480 m | Δ vs reference (uncalibrated seed avg; front_logistic for _traj) |",
-        "|---|---|---|---|---|---|---|---|",
+        "| model | new-burn IoU | far-front IoU | new-burn AP | area ratio | IoU | ASSD (m) | Brier | Δ vs persistence+480 m | Δ vs reference (uncalibrated seed avg; front_logistic for _traj) |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for i, (label, m, _) in enumerate(rows):
         b = boot.get(m)
@@ -145,7 +145,8 @@ def _split_tables(data: Path, split: str) -> list[str]:
             return f"{v:.0f}" if metric == "assd_m" else f"{v:.3f}"
 
         out.append(
-            f"| {label} | {nb} | {g('far_iou')} | {g('iou')} | {g('assd_m')} | {g('brier')} "
+            f"| {label} | {nb} | {g('far_iou')} | {g('new_ap')} | {g('new_area_ratio')} "
+            f"| {g('iou')} | {g('assd_m')} | {g('brier')} "
             f"| {test_cell(tests[2 * i], holm[2 * i])} | {test_cell(tests[2 * i + 1], holm[2 * i + 1])} |"
         )
     out += [

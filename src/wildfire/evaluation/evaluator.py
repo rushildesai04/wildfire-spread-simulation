@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from wildfire.core.prediction import ModelFamily, PredictionKind, SpatialPrediction
 from wildfire.core.scene import WildfireScene
-from wildfire.core.scoring import FAR_FROM_FIRE_M, scoring_domains
+from wildfire.core.scoring import FAR_FROM_FIRE_M, average_precision, scoring_domains
 from wildfire.evaluation.metrics import (
     binary_metrics,
     boundary_distances,
@@ -137,6 +137,14 @@ def evaluate(
             assert new_domain is not None and far_domain is not None
             metrics.update(binary_metrics(truth[new_domain], hard[new_domain], prefix="new_"))
             metrics["new_n_eval_pixels"] = int(new_domain.sum())
+            # Threshold-free spread skill + over/under-prediction (2026-11-19 review): on
+            # WildfireSpreadTS the metric choice reorders models and the best-AP model can
+            # over-predict area several-fold, so report AP and the area ratio next to IoU.
+            nt = truth[new_domain]
+            metrics["new_ap"] = average_precision(prob[new_domain], nt)
+            metrics["new_area_ratio"] = (
+                float(hard[new_domain].sum()) / float(nt.sum()) if nt.any() else None
+            )
             metrics.update(binary_metrics(truth[far_domain], hard[far_domain], prefix="far_"))
             metrics["far_n_eval_pixels"] = int(far_domain.sum())
         records.append(

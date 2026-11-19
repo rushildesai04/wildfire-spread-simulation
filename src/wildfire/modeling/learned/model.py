@@ -60,6 +60,7 @@ class LearnedSceneModel:
             cfg["unet_base"],
             cfg["unet_depth"],
             ModalityLayout.from_dict(layout_d) if layout_d else None,
+            fusion_op=cfg.get("fusion_op", "softmax"),  # absent in runs before 2026-11-19
         )
         net.load_state_dict(
             torch.load(self.run_dir / "model.pt", map_location="cpu", weights_only=True)
@@ -68,7 +69,9 @@ class LearnedSceneModel:
         if self.drop:
             if self.architecture != "fusion":
                 raise ValueError("drop (modality ablation) needs a fusion model")
-            layout = self.run["modality_layout"]["names"]
+            layout = list(self.run["modality_layout"]["names"])
+            if self.run["modality_layout"].get("weather"):
+                layout.append("weather")  # FiLM conditioning can be hidden too (review F3)
             unknown = set(self.drop) - set(layout)
             if unknown:
                 raise ValueError(f"cannot drop {sorted(unknown)}; modalities are {layout}")

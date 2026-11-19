@@ -48,7 +48,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const base = (m) => m.replace(/-(fire|year)$/, "");
 const fmt = (v, d = 3) => (v == null || Number.isNaN(v) ? "–" : v.toFixed(d));
-const isOurs = (m) => base(m || "") === "ours_ca";
+const isOurs = (m) => base(m || "").startsWith("ours_ca"); // ours_ca (v1) or ours_ca_v2
 const isNew = (m) => NEW_MODELS.includes(base(m));
 const colorOf = (m) => (isOurs(m) ? OURS_COLOR : FAMILY_COLOR[S.manifest.families[m]] || "#999");
 const label = (m) => (isOurs(m) ? "OURS · learned spread CA" : base(m));
@@ -265,7 +265,7 @@ async function fetchSim(sc) {
   const b0 = new Uint8Array(buf, 6 * n, n);
   const a = new Float32Array(n), se = new Float32Array(n), sn = new Float32Array(n);
   for (let i = 0; i < n; i++) { a[i] = i16[i] / meta.scale_a; se[i] = i16[n + i] / meta.scale_s; sn[i] = i16[2 * n + i] / meta.scale_s; }
-  return { h, w, a, se, sn, b0, wind: meta.wind };
+  return { h, w, a, se, sn, b0, wind: meta.wind, growth: meta.growth || [0, 0] };
 }
 
 async function loadSim(sc, fromFire) {
@@ -273,7 +273,8 @@ async function loadSim(sc, fromFire) {
   const d = o && (await fetchSim(sc).catch((e) => { console.error(e); return null; }));
   if (scene() !== sc || S.mode !== "sim") return;
   if (!d) { S.sim.ca = null; setSimStatus("Our model has no simulator inputs for this split"); applyToggles(); return; }
-  const ca = new SpreadCAEngine.SpreadCA({ h: d.h, w: d.w, res: sc.resolution_m, a: d.a, se: d.se, sn: d.sn, params: o.params });
+  const ca = new SpreadCAEngine.SpreadCA({ h: d.h, w: d.w, res: sc.resolution_m, a: d.a, se: d.se, sn: d.sn,
+    params: o.params, growth: d.growth });
   ca.aOffset = Math.log(S.sim.rosMult);
   ca.reset(fromFire ? d.b0 : null);
   Object.assign(S.sim, { ca, clock: 0, wind: d.wind, dirty: true, sceneId: sc.scene_id, display: new Float32Array(d.h * d.w) });

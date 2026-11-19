@@ -123,8 +123,8 @@ channels:
   band: burn_count
 - layer: active_fire
   band: active_fire
-- layer: fire_progression
-  band: detected_3_24h
+# detected_3_24h is left out (review 2026-11-19 F6): it is the same window as active_fire
+# (identical on 100/100 scenes checked), so it would double-count the current fire.
 - layer: fire_progression
   band: detected_24_48h
 - layer: fire_progression

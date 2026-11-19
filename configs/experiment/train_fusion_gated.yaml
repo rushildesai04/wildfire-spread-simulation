@@ -1,0 +1,17 @@
+# fusion with jointly computed sigmoid gates instead of a per-pixel softmax (review 2026-11-19 M2).
+# Control: fusion (train_fusion.yaml); only fusion_op differs.
+horizon_h: 24
+epochs: 30
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2
+seed: 0
+device: auto
+architecture: fusion
+modality_dropout: 0.2
+fusion_op: gated
