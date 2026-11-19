@@ -74,9 +74,36 @@ def main(argv: list[str] | None = None) -> int:
     p_cat.add_argument("--name", required=True, help="dataset name")
     p_cat.add_argument("--template", required=True, help="ingest config path, relative to --out")
     p_cat.add_argument("--out", required=True, type=Path)
+    p_add = sub.add_parser(
+        "add-layers", help="ingest only the named layers into existing scenes of an index"
+    )
+    p_add.add_argument("--index", required=True, type=Path)
+    p_add.add_argument(
+        "--config", required=True, type=Path, help="YAML with `layers:` (as in ingest configs)"
+    )
+    p_add.add_argument("--layers", nargs="+", help="subset of the config's layers (default: all)")
+    p_add.add_argument("--scenes", nargs="+", help="restrict to these scene ids")
+    p_add.add_argument("--force", action="store_true", help="replace layers that already exist")
     args = parser.parse_args(argv)
 
     configure_logging(args.verbose)
+    if args.command == "add-layers":
+        from wildfire.data.add_layers import add_layers, load_add_layers_config
+
+        rep = add_layers(
+            args.index,
+            DataPaths.from_env(args.data_dir),
+            load_add_layers_config(args.config),
+            only=args.layers,
+            scenes=args.scenes,
+            force=args.force,
+        )
+        print(
+            f"added {rep.added} layer(s), {rep.missing} missing, "
+            f"{rep.skipped_existing} already present (not overwritten; --force to replace), "
+            f"{len(rep.failed)} scene(s) failed"
+        )
+        return 1 if rep.failed else 0
     if args.command == "ingest":
         out = ingest(
             load_config(args.config), DataPaths.from_env(args.data_dir), overwrite=args.overwrite

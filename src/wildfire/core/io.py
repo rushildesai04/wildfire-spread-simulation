@@ -205,6 +205,76 @@ def load_scene(scene_dir: Path) -> WildfireScene:
     return WildfireScene(spec=spec, layers=layers, missing=manifest.get("missing", {}))
 
 
+def add_scene_layers(
+    scene_dir: Path,
+    layers: list[Layer],
+    missing: dict[str, str] | None = None,
+    replace: bool = False,
+) -> WildfireScene:
+    """Add ``layers`` (and/or ``missing`` reasons) to an existing scene directory in place.
+
+    Other layers' files are untouched. The amended scene is validated (temporal admissibility,
+    grid) before anything is written; each GeoTIFF is written atomically, then ``scene.json``
+    is replaced atomically, so an interruption leaves either the old manifest (new files are
+    unreferenced) or the new one. Existing layers (or missing entries) of the same name are
+    an error unless ``replace``. With ``replace``, an interruption between a file and the
+    manifest can leave a checksum mismatch, which ``load_scene`` reports; rerun to repair.
+    """
+    scene_dir = Path(scene_dir)
+    old = load_scene(scene_dir)  # verifies checksums and admissibility of what is there
+    missing = dict(missing or {})
+    names = [la.meta.name for la in layers] + list(missing)
+    if len(names) != len(set(names)):
+        raise ValueError(f"duplicate layer names in the amendment: {names}")
+    clash = set(names) & (set(old.layers) | set(old.missing))
+    if clash and not replace:
+        raise FileExistsError(f"{scene_dir}: layers already present: {sorted(clash)}")
+    new_layers = {k: v for k, v in old.layers.items() if k not in names}
+    new_layers.update({la.meta.name: la for la in layers})
+    new_missing = {k: v for k, v in old.missing.items() if k not in names}
+    new_missing.update(missing)
+    scene = WildfireScene(spec=old.spec, layers=new_layers, missing=new_missing)  # validates
+
+    manifest = json.loads((scene_dir / MANIFEST).read_text())
+    entries = [e for e in manifest["layers"] if e["meta"]["name"] not in names]
+    for layer in layers:
+        m = layer.meta
+        rel = Path(_ROLE_DIR[m.role]) / f"{m.name}.tif"
+        rel_valid = Path(_ROLE_DIR[m.role]) / f"{m.name}.valid.tif"
+        write_geotiff(
+            scene_dir / rel,
+            layer.data,
+            scene.spec.grid,
+            _nodata_for(m.value_kind),
+            [b.name for b in m.bands],
+        )
+        write_geotiff(scene_dir / rel_valid, layer.valid.astype(np.uint8), scene.spec.grid, None)
+        entries.append(
+            {
+                "meta": m.model_dump(mode="json"),
+                "file": rel.as_posix(),
+                "sha256": sha256_file(scene_dir / rel),
+                "valid_file": rel_valid.as_posix(),
+                "valid_sha256": sha256_file(scene_dir / rel_valid),
+            }
+        )
+    manifest["layers"] = entries
+    manifest["missing"] = new_missing
+    manifest.setdefault("amendments", []).append(
+        {"at": utc_now().isoformat(), "layers": names, "replace": replace, "software": _versions()}
+    )
+    fd, tmp = tempfile.mkstemp(dir=scene_dir, suffix=".json.part")
+    os.close(fd)
+    try:
+        Path(tmp).write_text(json.dumps(manifest, indent=2, sort_keys=False))
+        os.replace(tmp, scene_dir / MANIFEST)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    log.info("scene amended: %s (+%s)", scene_dir, names)
+    return scene
+
+
 # ---------------------------------------------------------------------- predictions
 
 
