@@ -1,6 +1,6 @@
 # HPC run status and next steps
 
-Last updated 2026-11-18. **Current state and next actions: `docs/HANDOFF_2026-11-18.md`.** Update this file as steps complete.
+Last updated 2026-11-19. **Current state and next actions: `docs/HANDOFF_2026-11-18.md`.** Update this file as steps complete.
 
 ## Cluster facts
 
@@ -67,9 +67,11 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
 3. STEPS="features train spread": node lost twice (33653, 34204), one launch held (34142);
    fire and year splits complete (35/35 runs each); 34663 lost its node after 23 min
    (region at 23 of 50 run dirs, mid region/unet_s3); resumed as 35035 (held), then 35056,
-   which lost its node after 56 min (region at 30 of 50); resumed as 36580 (A100, 2026-11-18).
-4. 36581 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 36580; replaces 35057).
-5. 36582 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 36580; replaces 35058).
+   which lost its node after 56 min (region at 30 of 50). 2026-11-18/19: two L4 boot failures
+   (36595, 36610; the A100 queue was ~28 h then), then 37042 (A100) lost its node after 27 min
+   (region 31 of 50); resumed as 37222 (A100).
+4. 37223 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 37222).
+5. 37224 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 37222).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
@@ -93,12 +95,17 @@ Mexico 2022 fires) failed with WindowError: the boxes lie east of the GOES-17 CO
 Fixed in commit 204d588 (the goes_fire layer is recorded as missing, not a scene failure) and
 rebuilt by 36417; `check_dataset.py` now passes (all parts complete).
 
-Chain v3 (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
+Chain v6 (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
 
-1. 36583 `check_dataset.py && archive_experiment.sh 70fires` (afterok on the 70-fire 36581/36582).
-2. 36584 `physics.sbatch`: merge, splits, predictions.
-3. 36585 train (`features train spread`) and 36586 JEPA, A100, seeds 0-4, scale overrides.
-4. 36587 evaluate + report, 36588 ablate, 36589 JEPA probe (CPU).
+1. 37225 `check_dataset.py && archive_experiment.sh 70fires` (afterok on the 70-fire 37223/37224).
+2. 37226 `physics.sbatch`: merge, splits, predictions.
+3. 37227 train (`features train spread`) and 37228 JEPA, A100, seeds 0-4, scale overrides.
+4. 37229 evaluate + report, 37230 ablate, 37231 JEPA probe (CPU).
+
+Exploration (worktree `/scratch/am16489/wildfire-explore`, branch
+`feature/explore-trajectory-calibration`, local commits; report in its
+`data/logs/claude_job/REPORT.md`, results `docs/EXPLORE_2026-11.md`): GPU run of `unet_traj` /
+`fusion_traj` 37232 (A100), then CPU evaluation 37233 (fire) / 37234 (year).
 
 If a job fails or loses its node, the later ones go DependencyNeverSatisfied: resubmit the
 failed step (exact submit lines: `sacct -j <id> -X -o SubmitLine%2000`), then the later steps
