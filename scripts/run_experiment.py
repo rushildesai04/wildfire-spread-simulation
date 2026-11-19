@@ -24,6 +24,14 @@ Steps
             against the full model -> docs/ABLATIONS.md. CPU only.
   report    fire-bootstrap CIs, paired differences, regime breakdowns -> docs/RESULTS.md
 
+Opt-in steps (never part of ``all``; docs/EXPLORE_2026-11.md):
+  calibrate validation-tuned decision threshold of every learned run (threshold.json)
+  ensemble  per learned family with >= 2 seeds: mean of the seeds' test predictions
+            (<model>_ens-<split>) and its calibrated variant (<model>_ens_cal-<split>)
+``--variants cal ens`` makes evaluate also score the calibrated runs (<model>_cal[_sK]-<split>)
+and the ensembles; ``--with-models unet_traj front_logistic_traj ...`` adds opt-in models
+(OPTIONAL_LEARNED / OPTIONAL_SPREAD); ``--splits fire year`` restricts every step to splits.
+
 Every step skips work already done, so the script can be re-run after an interruption.
 ``--seeds 0 1 2 3 4`` trains, evaluates and reports every learned model over several seeds
 (seed 0 reuses the existing runs).
@@ -64,6 +72,11 @@ LEARNED = {
     "fusion": ("train_fusion", "tensor_engineered"),
     "fusion_optical": ("train_fusion", "tensor_optical"),
 }
+OPTIONAL_LEARNED = {
+    # opt-in (--with-models): fire trajectory inputs (fire_progression layer)
+    "unet_traj": ("train_unet", "tensor_engineered_traj"),
+    "fusion_traj": ("train_fusion", "tensor_engineered_traj"),
+}
 BASELINES = ["persistence", "persistence_buf480m"]
 SPREAD = {
     # name: fit-spread args (modeling/spread; fitted on each split's TRAIN fires only)
@@ -75,6 +88,12 @@ SPREAD = {
     # WILDFIRE_CA_DEVICE (default: mps/cuda when available; cpu is bitwise reproducible)
     "ours_ca": ["--kind", "ca"],
 }
+OPTIONAL_SPREAD = {
+    # opt-in (--with-models): front_logistic plus fire-trajectory features
+    "front_logistic_traj": ["--kind", "logistic", "--features", "traj"],
+}
+VARIANTS: list[str] = []
+"""--variants: 'cal' (validation-tuned thresholds), 'ens' (seed ensembles) in evaluate."""
 
 
 def _ca_device() -> str:
@@ -434,31 +453,142 @@ def _model_names(split: str) -> list[str]:
     )
 
 
-def step_evaluate() -> None:
+def _predict_learned(split: str, test: list[str]) -> None:
     import yaml
 
+    for name in _eval_learned(split):
+        cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
+        cfg.write_text(
+            yaml.safe_dump(
+                {
+                    "run_dir": str(_run_dir(split, name)),
+                    "name": f"{name}-{split}",
+                    "feature_root": str(DATA),
+                }
+            )
+        )
+        _model_cli(
+            [
+                "predict-index",
+                "--index",
+                str(INDEX),
+                "--horizon-h",
+                str(HORIZON),
+                "--model",
+                "learned",
+                "--model-config",
+                str(cfg),
+                "--scenes",
+                *test,
+            ]
+        )
+
+
+_RUN_SEED = re.compile(r"^(?P<base>.+?)(?P<seed>_s\d+)?$")
+
+
+def _cal_name(run: str, split: str) -> str:
+    """'unet_s3' -> 'unet_cal_s3-fire' (seed suffix last, so the report averages seeds)."""
+    m = _RUN_SEED.match(run)
+    assert m is not None
+    return f"{m['base']}_cal{m['seed'] or ''}-{split}"
+
+
+def _families(split: str) -> dict[str, list[str]]:
+    """learned family -> its run names (seeds) that exist for this split."""
+    fams: dict[str, list[str]] = {}
+    for run in _eval_learned(split):
+        m = _RUN_SEED.match(run)
+        assert m is not None
+        fams.setdefault(m["base"], []).append(run)
+    return fams
+
+
+def _stored(scene_id: str, model_name: str) -> Path:
+    return DATA / "predictions" / scene_id / f"{model_name}__{HORIZON:g}h.json"
+
+
+def _derive_calibrated(split: str, test: list[str]) -> list[str]:
+    """Calibrated variant of every learned run from its stored test predictions (same values,
+    the run's validation-tuned threshold); returns the model names."""
+    from wildfire.core.io import load_prediction, save_prediction
+    from wildfire.modeling.learned.model import LearnedSceneModel
+
+    names = []
+    for run in _eval_learned(split):
+        name = _cal_name(run, split)
+        names.append(name)
+        src = f"{run}-{split}"
+        todo = [s for s in test if not _stored(s, name).exists() and _stored(s, src).exists()]
+        if not todo:
+            continue
+        model = LearnedSceneModel(run_dir=_run_dir(split, run), name=name, calibrated=True)
+        for sid in todo:
+            save_prediction(
+                model.from_stored(load_prediction(_stored(sid, src))), DATA / "predictions" / sid
+            )
+        log.info("calibrated variant %s: %d prediction(s)", name, len(todo))
+    return names
+
+
+def _derive_ensembles(split: str, test: list[str]) -> list[str]:
+    """<family>_ens-<split> and <family>_ens_cal-<split> from the members' stored test
+    predictions, for every family with >= 2 seeds; returns the model names."""
+    from wildfire.core.io import load_prediction, save_prediction
+    from wildfire.modeling.learned.ensemble import LearnedEnsemble
+
+    names = []
+    for fam, runs in _families(split).items():
+        if len(runs) < 2:
+            continue
+        dirs = tuple(_run_dir(split, r) for r in runs)
+        for suffix, calibrated in (("_ens", False), ("_ens_cal", True)):
+            name = f"{fam}{suffix}-{split}"
+            names.append(name)
+            todo = [
+                s
+                for s in test
+                if not _stored(s, name).exists()
+                and all(_stored(s, f"{r}-{split}").exists() for r in runs)
+            ]
+            if not todo:
+                continue
+            ens = LearnedEnsemble(run_dirs=dirs, name=name, calibrated=calibrated)
+            for sid in todo:
+                preds = [load_prediction(_stored(sid, f"{r}-{split}")) for r in runs]
+                save_prediction(ens.combine(preds), DATA / "predictions" / sid)
+            log.info(
+                "ensemble %s (%d members, threshold %s): %d prediction(s)",
+                name,
+                len(runs),
+                ens.decision_threshold,
+                len(todo),
+            )
+    return names
+
+
+def step_calibrate() -> None:
+    for split in SPLITS:
+        runs = [str(_run_dir(split, n)) for n in _eval_learned(split)]
+        _model_cli(["calibrate", "--index", str(INDEX), "--run", *runs])
+
+
+def step_ensemble() -> None:
     for split, split_path in SPLITS.items():
         test = json.loads(split_path.read_text())["test"]
-        for name in _eval_learned(split):
-            cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
-            cfg.write_text(
-                yaml.safe_dump({"run_dir": str(_run_dir(split, name)), "name": f"{name}-{split}"})
-            )
-            _model_cli(
-                [
-                    "predict-index",
-                    "--index",
-                    str(INDEX),
-                    "--horizon-h",
-                    str(HORIZON),
-                    "--model",
-                    "learned",
-                    "--model-config",
-                    str(cfg),
-                    "--scenes",
-                    *test,
-                ]
-            )
+        _predict_learned(split, test)
+        _derive_ensembles(split, test)
+
+
+def step_evaluate() -> None:
+    for split, split_path in SPLITS.items():
+        test = json.loads(split_path.read_text())["test"]
+        _predict_learned(split, test)
+        extra: list[str] = []
+        if "cal" in VARIANTS:
+            extra += _derive_calibrated(split, test)
+        if "ens" in VARIANTS:
+            extra += _derive_ensembles(split, test)
         exp = DATA / "evaluations" / f"exp_{split}"
         (exp / "records.jsonl").unlink(missing_ok=True)
         _eval_cli(
@@ -470,6 +600,7 @@ def step_evaluate() -> None:
                 str(split_path),
                 "--models",
                 *_model_names(split),
+                *extra,
                 "--horizon-h",
                 str(HORIZON),
                 "--experiment-id",
@@ -569,11 +700,30 @@ STEPS = {
     "ablate": step_ablate,
     "report": step_report,
 }
+OPT_IN_STEPS = {"calibrate": step_calibrate, "ensemble": step_ensemble}
+"""Steps run only when named (never part of ``all``)."""
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--steps", nargs="+", default=["all"], choices=["all", *STEPS])
+    ap.add_argument("--steps", nargs="+", default=["all"], choices=["all", *STEPS, *OPT_IN_STEPS])
+    ap.add_argument(
+        "--splits", nargs="+", choices=list(SPLITS), help="restrict to these splits (default: all)"
+    )
+    ap.add_argument(
+        "--variants",
+        nargs="+",
+        default=[],
+        choices=["cal", "ens"],
+        help="evaluate also scores calibrated learned runs (cal) and seed ensembles (ens)",
+    )
+    ap.add_argument(
+        "--with-models",
+        nargs="+",
+        default=[],
+        choices=[*OPTIONAL_LEARNED, *OPTIONAL_SPREAD],
+        help="opt-in models added to train / spread / evaluate",
+    )
     ap.add_argument(
         "--seeds",
         nargs="+",
@@ -589,6 +739,15 @@ def main() -> int:
     )
     args = ap.parse_args()
     SEEDS[:] = sorted(set(args.seeds))
+    if args.splits:
+        for k in [k for k in SPLITS if k not in args.splits]:
+            del SPLITS[k]
+    VARIANTS[:] = args.variants
+    for m in args.with_models:
+        if m in OPTIONAL_LEARNED:
+            LEARNED[m] = OPTIONAL_LEARNED[m]
+        else:
+            SPREAD[m] = OPTIONAL_SPREAD[m]
     if args.train_overrides is not None:
         import yaml
 
@@ -600,9 +759,10 @@ def main() -> int:
 
     configure_logging(False)
     (DATA / "logs").mkdir(parents=True, exist_ok=True)
+    steps = {**STEPS, **OPT_IN_STEPS}
     for name in STEPS if "all" in args.steps else args.steps:
         log.info("=== step %s ===", name)
-        STEPS[name]()
+        steps[name]()
     return 0
 
 

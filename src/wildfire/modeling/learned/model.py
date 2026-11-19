@@ -32,6 +32,9 @@ class LearnedSceneModel:
     calibrated: bool = False
     """Opt-in: threshold predictions at the run's validation-tuned ``threshold.json``
     (``learned/calibrate.py``) via ``params["decision_threshold"]``; default: 0.5."""
+    feature_root: Path | None = None
+    """Data root holding extra features (Prithvi/JEPA tokens); default: the run's own
+    ``feature_root`` (where it was trained). Set it when the run directory was copied."""
     decision_threshold: float | None = field(default=None, init=False)
     _net: torch.nn.Module | None = field(default=None, init=False, repr=False)
 
@@ -113,7 +116,11 @@ class LearnedSceneModel:
         ]
         if specs:
             ex, names = extra_channels(
-                specs, inputs.spec.scene_id, Path(self.run["feature_root"]), horizon_h, self.pca
+                specs,
+                inputs.spec.scene_id,
+                Path(self.feature_root or self.run["feature_root"]),
+                horizon_h,
+                self.pca,
             )
             if names != self.run["extra_channels"]:
                 raise ValueError("extra feature channels differ from the trained model's")

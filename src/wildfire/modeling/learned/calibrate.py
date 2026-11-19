@@ -81,12 +81,12 @@ def calibrate_run(
     """Choose the run's decision threshold on its validation fires; see the module doc.
 
     ``index_path`` defaults to the index the run was trained on (``run.json``); scene
-    directories are resolved against ``data_root``.
+    directories and extra features (Prithvi/JEPA) are resolved against ``data_root``.
     """
     from wildfire.modeling.learned.model import LearnedSceneModel
 
     run_dir = Path(run_dir)
-    model = LearnedSceneModel(run_dir=run_dir)
+    model = LearnedSceneModel(run_dir=run_dir, feature_root=data_root)
     run = model.run
     val = check_validation_scenes(run)
     index = Path(index_path or run["index_file"])

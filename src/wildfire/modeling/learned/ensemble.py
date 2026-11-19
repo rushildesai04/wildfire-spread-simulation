@@ -40,6 +40,7 @@ class LearnedEnsemble:
     run_dirs: tuple[Path, ...]
     name: str = "learned_ensemble"
     calibrated: bool = False
+    feature_root: Path | None = None
     family: ModelFamily = ModelFamily.LEARNED
     members: list[LearnedSceneModel] = field(default_factory=list, init=False, repr=False)
     decision_threshold: float | None = field(default=None, init=False)
@@ -50,7 +51,9 @@ class LearnedEnsemble:
         if len(self.run_dirs) < 2:
             raise ValueError("an ensemble needs at least two run directories")
         self.run_dirs = tuple(Path(r) for r in self.run_dirs)
-        self.members = [LearnedSceneModel(run_dir=r) for r in self.run_dirs]
+        self.members = [
+            LearnedSceneModel(run_dir=r, feature_root=self.feature_root) for r in self.run_dirs
+        ]
         first = self.members[0]
         for m in self.members[1:]:
             if m.run["channels"] != first.run["channels"] or m.run.get(

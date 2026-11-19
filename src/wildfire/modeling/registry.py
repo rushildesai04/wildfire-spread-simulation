@@ -37,7 +37,11 @@ def _external_physics(
 
 
 def _learned(
-    run_dir: str, name: str = "learned", drop: list[str] | None = None, calibrated: bool = False
+    run_dir: str,
+    name: str = "learned",
+    drop: list[str] | None = None,
+    calibrated: bool = False,
+    feature_root: str | None = None,
 ) -> WildfireModel:
     """Trained run directory; ``drop`` hides modalities of a fusion model (ablation);
     ``calibrated`` uses the run's validation-tuned threshold.json (learned/calibrate.py)."""
@@ -46,19 +50,29 @@ def _learned(
     except ImportError as exc:  # torch is an optional extra
         raise RuntimeError('learned models need PyTorch: pip install -e ".[learn]"') from exc
     return LearnedSceneModel(
-        run_dir=Path(run_dir), name=name, drop=tuple(drop or ()), calibrated=calibrated
+        run_dir=Path(run_dir),
+        name=name,
+        drop=tuple(drop or ()),
+        calibrated=calibrated,
+        feature_root=Path(feature_root) if feature_root else None,
     )
 
 
 def _learned_ensemble(
-    run_dirs: list[str], name: str = "learned_ensemble", calibrated: bool = False
+    run_dirs: list[str],
+    name: str = "learned_ensemble",
+    calibrated: bool = False,
+    feature_root: str | None = None,
 ) -> WildfireModel:
     """Mean probability of several trained runs (seeds); ``calibrated``: median of the
     members' validation-tuned thresholds (learned/ensemble.py explains why not re-tuned)."""
     from wildfire.modeling.learned.ensemble import LearnedEnsemble
 
     return LearnedEnsemble(
-        run_dirs=tuple(Path(r) for r in run_dirs), name=name, calibrated=calibrated
+        run_dirs=tuple(Path(r) for r in run_dirs),
+        name=name,
+        calibrated=calibrated,
+        feature_root=Path(feature_root) if feature_root else None,
     )
 
 
