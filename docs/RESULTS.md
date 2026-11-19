@@ -1,6 +1,6 @@
 # Results: multi-fire experiment
 
-Generated 2026-11-09 19:50 UTC by `scripts/run_experiment.py` at commit `0def1c9` (numbers computed from `data/evaluations/exp_*/records.jsonl`).
+Generated 2026-11-14 01:06 UTC by `scripts/run_experiment.py` at commit `06c3d42` (numbers computed from `data/evaluations/exp_*/records.jsonl`).
 
 ## Setup
 
@@ -28,30 +28,47 @@ Train: 70 scenes / 14 fires (15 scenes removed by the 20 km spatial buffer). Tes
 
 | model | family | IoU | new-burn IoU | Δ new-burn IoU vs persistence+480 m | far-front IoU (>500 m) | Dice | Brier | ECE | ASSD (m) |
 |---|---|---|---|---|---|---|---|---|---|
-| unet_optical | learned | 0.182 [0.099, 0.268] | 0.155 [0.117, 0.192] | +0.005 [-0.037, +0.032] | 0.091 [0.075, 0.108] | 0.283 | 0.089 | 0.170 | 1313 |
-| unet_prithvi | learned | 0.192 [0.137, 0.249] | 0.139 [0.125, 0.153] | -0.012 [-0.078, +0.035] | 0.077 [0.062, 0.091] | 0.308 | 0.088 | 0.173 | 1700 |
-| ours_ca | learned | 0.196 [0.093, 0.305] | 0.137 [0.075, 0.205] | +0.006 [-0.005, +0.017] | 0.004 [0.000, 0.010] | 0.293 | 0.086 | 0.087 | 1277 |
+| ours_ca | learned | 0.196 [0.095, 0.315] | 0.137 [0.078, 0.208] | +0.006 [-0.004, +0.017] | 0.005 [0.000, 0.011] | 0.292 | 0.086 | 0.087 | 1279 |
 | buffer_tuned | baseline | 0.190 [0.092, 0.303] | 0.133 [0.073, 0.202] | +0.001 [-0.005, +0.009] | 0.000 [0.000, 0.000] | 0.285 | 0.090 | n/a | 1316 |
-| wind_buffer | baseline | 0.190 [0.092, 0.306] | 0.133 [0.073, 0.206] | +0.001 [-0.006, +0.009] | 0.000 [0.000, 0.000] | 0.285 | 0.090 | n/a | 1316 |
-| persistence_buf480m | baseline | 0.183 [0.090, 0.294] | 0.132 [0.072, 0.201] | ref | 0.000 [0.000, 0.000] | 0.277 | 0.100 | n/a | 1385 |
-| unet | learned | 0.172 [0.089, 0.259] | 0.124 [0.066, 0.178] | -0.007 [-0.027, +0.009] | 0.071 [0.038, 0.098] | 0.268 | 0.097 | 0.173 | 1700 |
-| hybrid | learned | 0.170 [0.103, 0.234] | 0.122 [0.076, 0.159] | -0.010 [-0.062, +0.032] | 0.076 [0.042, 0.111] | 0.273 | 0.086 | 0.178 | 1323 |
-| front_logistic | learned | 0.172 [0.093, 0.261] | 0.121 [0.071, 0.174] | -0.011 [-0.032, +0.008] | 0.060 [0.024, 0.101] | 0.268 | 0.042 | 0.036 | 1291 |
-| front_logistic_phys | hybrid | 0.171 [0.088, 0.267] | 0.120 [0.069, 0.177] | -0.011 [-0.033, +0.007] | 0.059 [0.023, 0.100] | 0.267 | 0.042 | 0.036 | 1268 |
-| farsite | physics | 0.159 [0.076, 0.250] | 0.118 [0.063, 0.175] | -0.014 [-0.040, +0.015] | 0.065 [0.032, 0.106] | 0.245 | 0.162 | n/a | 1526 |
-| pyretechnics | physics | 0.152 [0.073, 0.242] | 0.111 [0.057, 0.163] | -0.021 [-0.048, +0.004] | 0.062 [0.030, 0.097] | 0.237 | 0.168 | n/a | 1691 |
+| wind_buffer | baseline | 0.190 [0.090, 0.305] | 0.133 [0.073, 0.203] | +0.001 [-0.006, +0.009] | 0.000 [0.000, 0.000] | 0.285 | 0.090 | n/a | 1316 |
+| unet | learned | 0.175 [0.094, 0.263] | 0.133 [0.082, 0.179] | +0.001 [-0.032, +0.022] | 0.079 [0.053, 0.102] | 0.273 | 0.094 | 0.134 | 1719 |
+| unet_prithvi | learned | 0.179 [0.100, 0.260] | 0.132 [0.083, 0.178] | +0.001 [-0.029, +0.021] | 0.074 [0.048, 0.094] | 0.279 | 0.086 | 0.120 | 1648 |
+| persistence_buf480m | baseline | 0.183 [0.090, 0.288] | 0.132 [0.073, 0.199] | ref | 0.000 [0.000, 0.000] | 0.277 | 0.100 | n/a | 1385 |
+| fusion | learned | 0.177 [0.093, 0.262] | 0.131 [0.081, 0.180] | -0.001 [-0.033, +0.020] | 0.070 [0.042, 0.095] | 0.275 | 0.099 | 0.172 | 1387 |
+| unet_optical | learned | 0.172 [0.094, 0.256] | 0.129 [0.082, 0.168] | -0.003 [-0.042, +0.023] | 0.069 [0.045, 0.090] | 0.270 | 0.092 | 0.126 | 1851 |
+| hybrid | learned | 0.182 [0.099, 0.274] | 0.128 [0.080, 0.176] | -0.004 [-0.029, +0.013] | 0.069 [0.042, 0.093] | 0.281 | 0.079 | 0.106 | 1283 |
+| fusion_optical | learned | 0.173 [0.087, 0.253] | 0.126 [0.075, 0.169] | -0.006 [-0.038, +0.016] | 0.069 [0.045, 0.090] | 0.271 | 0.099 | 0.178 | 1370 |
+| front_logistic | learned | 0.174 [0.094, 0.266] | 0.124 [0.073, 0.179] | -0.007 [-0.027, +0.011] | 0.062 [0.025, 0.103] | 0.271 | 0.042 | 0.035 | 1296 |
+| front_logistic_phys | hybrid | 0.174 [0.089, 0.272] | 0.123 [0.071, 0.181] | -0.009 [-0.029, +0.008] | 0.061 [0.025, 0.101] | 0.270 | 0.042 | 0.035 | 1264 |
+| farsite | physics | 0.159 [0.076, 0.250] | 0.117 [0.062, 0.174] | -0.014 [-0.040, +0.014] | 0.064 [0.032, 0.104] | 0.246 | 0.157 | n/a | 1512 |
+| pyretechnics | physics | 0.152 [0.071, 0.242] | 0.111 [0.058, 0.165] | -0.021 [-0.047, +0.004] | 0.062 [0.030, 0.097] | 0.237 | 0.168 | n/a | 1691 |
 | elmfire | physics | 0.134 [0.065, 0.215] | 0.098 [0.051, 0.150] | -0.034 [-0.063, -0.009] | 0.061 [0.029, 0.097] | 0.213 | 0.221 | n/a | 1959 |
-| pixel_logistic | learned | 0.117 [0.074, 0.153] | 0.089 [0.056, 0.117] | -0.043 [-0.106, +0.002] | 0.059 [0.036, 0.084] | 0.198 | 0.147 | 0.299 | 2253 |
-| persistence | baseline | 0.171 [0.082, 0.278] | 0.000 [0.000, 0.000] | -0.151 [-0.221, -0.095] | 0.000 [0.000, 0.000] | 0.262 | 0.067 | n/a | 1147 |
+| pixel_logistic | learned | 0.105 [0.065, 0.138] | 0.080 [0.053, 0.102] | -0.052 [-0.111, -0.012] | 0.054 [0.034, 0.072] | 0.178 | 0.170 | 0.339 | 3040 |
+| persistence | baseline | 0.171 [0.081, 0.274] | 0.000 [0.000, 0.000] | -0.151 [-0.218, -0.095] | 0.000 [0.000, 0.000] | 0.262 | 0.067 | n/a | 1147 |
 
 Means over fires (each fire's scenes averaged first); brackets are 95 % CIs from 2,000 bootstrap resamples of test fires.
 
 
+Seed spread: each learned model's mean new-burn IoU over test fires, per training seed (the rows above average every scene over these seeds before bootstrapping fires):
+
+| model | seeds | fires | mean | min | max | max - min |
+|---|---|---|---|---|---|---|
+| fusion | 5 | 8 | 0.131 | 0.119 | 0.141 | 0.022 |
+| fusion_optical | 5 | 8 | 0.126 | 0.121 | 0.134 | 0.013 |
+| hybrid | 5 | 7 | 0.150 | 0.126 | 0.168 | 0.042 |
+| pixel_logistic | 5 | 7 | 0.091 | 0.065 | 0.102 | 0.037 |
+| unet | 5 | 7 | 0.154 | 0.141 | 0.187 | 0.046 |
+| unet_optical | 5 | 7 | 0.151 | 0.128 | 0.164 | 0.037 |
+| unet_prithvi | 5 | 7 | 0.154 | 0.143 | 0.163 | 0.020 |
+
+Per-seed means over the fires every seed of the model was scored on.
+
 Research questions (paired Δ in new-burn IoU over test fires, 95 % CI):
 
-1. Learned satellite features beyond engineered variables: U-Net+Prithvi vs U-Net: -0.004 [-0.053, +0.042] → not distinguishable; raw optical U-Net vs U-Net: +0.013 [-0.011, +0.037] → not distinguishable.
-2. Spatial multimodal learning vs per-pixel engineered model: U-Net vs pixel-logistic: +0.036 [-0.005, +0.087] → not distinguishable.
-3. Physics vs learned, and hybrid: pyretechnics vs U-Net+Prithvi: -0.012 [-0.057, +0.033] → not distinguishable; ELMFIRE vs U-Net+Prithvi: -0.027 [-0.068, +0.018] → not distinguishable; FARSITE vs U-Net+Prithvi: -0.004 [-0.048, +0.044] → not distinguishable; hybrid vs U-Net+Prithvi: +0.000 [-0.030, +0.024] → not distinguishable; hybrid vs pyretechnics: +0.011 [-0.020, +0.046] → not distinguishable.
+1. Learned satellite features beyond engineered variables: U-Net+Prithvi vs U-Net: -0.000 [-0.007, +0.007] → not distinguishable; raw optical U-Net vs U-Net: -0.004 [-0.012, +0.005] → not distinguishable.
+2. Spatial multimodal learning vs per-pixel engineered model: U-Net vs pixel-logistic: +0.053 [+0.026, +0.084] → better.
+3. Physics vs learned, and hybrid: pyretechnics vs U-Net+Prithvi: -0.022 [-0.039, -0.004] → worse; ELMFIRE vs U-Net+Prithvi: -0.035 [-0.052, -0.018] → worse; FARSITE vs U-Net+Prithvi: -0.015 [-0.035, +0.007] → not distinguishable; hybrid vs U-Net+Prithvi: -0.004 [-0.011, +0.003] → not distinguishable; hybrid vs pyretechnics: +0.018 [-0.000, +0.033] → not distinguishable.
+4. Per-modality fusion vs early fusion (same trunk): fusion vs U-Net: -0.002 [-0.008, +0.005] → not distinguishable; fusion vs U-Net, with optical: -0.002 [-0.015, +0.006] → not distinguishable.
 
 
 Regime breakdown (held-out fire), mean new-burn IoU over test scenes:
@@ -60,18 +77,20 @@ Regime breakdown (held-out fire), mean new-burn IoU over test scenes:
 |---|---|---|---|---|---|---|
 | buffer_tuned | 0.173 | 0.196 | 0.100 | 0.131 | 0.181 | 0.165 |
 | elmfire | 0.093 | 0.098 | 0.152 | 0.119 | 0.116 | 0.095 |
-| farsite | 0.123 | 0.132 | 0.144 | 0.129 | 0.141 | 0.124 |
-| front_logistic | 0.133 | 0.175 | 0.102 | 0.113 | 0.163 | 0.134 |
-| front_logistic_phys | 0.133 | 0.175 | 0.101 | 0.112 | 0.161 | 0.137 |
-| hybrid | 0.153 | 0.125 | 0.128 | 0.109 | 0.162 | 0.144 |
-| ours_ca | 0.185 | 0.200 | 0.102 | 0.133 | 0.184 | 0.181 |
+| farsite | 0.123 | 0.132 | 0.143 | 0.128 | 0.140 | 0.124 |
+| front_logistic | 0.135 | 0.184 | 0.102 | 0.115 | 0.170 | 0.135 |
+| front_logistic_phys | 0.135 | 0.183 | 0.101 | 0.115 | 0.167 | 0.137 |
+| fusion | 0.170 | 0.155 | 0.127 | 0.153 | 0.139 | 0.173 |
+| fusion_optical | 0.164 | 0.152 | 0.119 | 0.147 | 0.137 | 0.161 |
+| hybrid | 0.154 | 0.157 | 0.132 | 0.143 | 0.150 | 0.154 |
+| ours_ca | 0.184 | 0.200 | 0.102 | 0.134 | 0.184 | 0.181 |
 | persistence | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
 | persistence_buf480m | 0.161 | 0.192 | 0.108 | 0.135 | 0.178 | 0.147 |
-| pixel_logistic | 0.073 | 0.102 | 0.109 | 0.119 | 0.078 | 0.080 |
+| pixel_logistic | 0.065 | 0.092 | 0.105 | 0.103 | 0.078 | 0.074 |
 | pyretechnics | 0.111 | 0.121 | 0.148 | 0.128 | 0.129 | 0.116 |
-| unet | 0.134 | 0.180 | 0.123 | 0.150 | 0.146 | 0.141 |
-| unet_optical | 0.174 | 0.148 | 0.161 | 0.165 | 0.142 | 0.198 |
-| unet_prithvi | 0.122 | 0.160 | 0.130 | 0.132 | 0.139 | 0.148 |
+| unet | 0.163 | 0.155 | 0.134 | 0.158 | 0.141 | 0.159 |
+| unet_optical | 0.156 | 0.149 | 0.133 | 0.151 | 0.140 | 0.149 |
+| unet_prithvi | 0.154 | 0.164 | 0.131 | 0.151 | 0.152 | 0.147 |
 | wind_buffer | 0.173 | 0.196 | 0.100 | 0.131 | 0.181 | 0.165 |
 
 Wind terciles on max HRRR 10 m wind over the horizon (cuts 6.7, 8.1 m/s); terrain terciles on within-scene slope std (cuts 7.8°, 8.2°).
@@ -81,20 +100,50 @@ Spread baselines (`modeling/spread`), selected on training fires only:
 | run | fit scenes | selected | train new-burn IoU | largest standardized coefficients |
 |---|---|---|---|---|
 | buffer_tuned | 63 | radius 360 m, downwind 0 m per m/s of wind | 0.197 |  |
-| front_logistic | 63 | threshold 0.16 | 0.201 | goes_near +0.81, downwind_cos +0.80, near_1p5km +0.62, near_0p5km +0.54 |
-| front_logistic_phys | 63 | threshold 0.16 | 0.202 | goes_near +0.82, downwind_cos +0.80, near_0p5km +0.65, near_1p5km +0.37 |
-| ours_ca | 63 | threshold 0.86, tau 0.84 h | 0.207 | base 22 m/h, wind +0.083/(m/s), downwind +0.044/(m/s), upslope +0.14 |
+| front_logistic | 63 | threshold 0.16 | 0.201 | goes_near +0.82, downwind_cos +0.80, near_1p5km +0.62, near_0p5km +0.54 |
+| front_logistic_phys | 63 | threshold 0.16 | 0.202 | goes_near +0.82, downwind_cos +0.79, near_0p5km +0.65, near_1p5km +0.36 |
+| ours_ca | 63 | threshold 0.84, tau 0.84 h | 0.207 | base 22 m/h, wind +0.090/(m/s), downwind +0.044/(m/s), upslope +0.14 |
 | wind_buffer | 63 | radius 360 m, downwind 0 m per m/s of wind | 0.197 |  |
 
 Training runs:
 
 | run | channels (scene + extra) | fit / val scenes | epochs | best val IoU | seconds |
 |---|---|---|---|---|---|
-| hybrid | 108 + 18 | 55 / 15 | 30 | 0.234 | 134 |
+| fusion | 90 + 0 | 55 / 15 | 30 | 0.220 | 66 |
+| fusion_optical | 97 + 0 | 55 / 15 | 30 | 0.220 | 72 |
+| fusion_optical_s1 | 97 + 0 | 55 / 15 | 30 | 0.294 | 72 |
+| fusion_optical_s2 | 97 + 0 | 55 / 15 | 30 | 0.328 | 72 |
+| fusion_optical_s3 | 97 + 0 | 55 / 15 | 30 | 0.353 | 72 |
+| fusion_optical_s4 | 97 + 0 | 55 / 15 | 30 | 0.315 | 72 |
+| fusion_s1 | 90 + 0 | 55 / 15 | 30 | 0.268 | 66 |
+| fusion_s2 | 90 + 0 | 55 / 15 | 30 | 0.348 | 67 |
+| fusion_s3 | 90 + 0 | 55 / 15 | 30 | 0.333 | 66 |
+| fusion_s4 | 90 + 0 | 55 / 15 | 30 | 0.334 | 66 |
+| hybrid | 108 + 18 | 55 / 15 | 30 | 0.283 | 65 |
+| hybrid_s1 | 108 + 18 | 55 / 15 | 30 | 0.271 | 65 |
+| hybrid_s2 | 108 + 18 | 55 / 15 | 30 | 0.378 | 64 |
+| hybrid_s3 | 108 + 18 | 55 / 15 | 30 | 0.358 | 64 |
+| hybrid_s4 | 108 + 18 | 55 / 15 | 30 | 0.313 | 65 |
 | pixel_logistic | 90 + 0 | 55 / 15 | 15 | 0.135 | 27 |
-| unet | 90 + 0 | 55 / 15 | 30 | 0.204 | 125 |
-| unet_optical | 97 + 0 | 55 / 15 | 30 | 0.225 | 129 |
-| unet_prithvi | 107 + 17 | 55 / 15 | 30 | 0.231 | 135 |
+| pixel_logistic_s1 | 90 + 0 | 55 / 15 | 15 | 0.114 | 27 |
+| pixel_logistic_s2 | 90 + 0 | 55 / 15 | 15 | 0.206 | 24 |
+| pixel_logistic_s3 | 90 + 0 | 55 / 15 | 15 | 0.154 | 23 |
+| pixel_logistic_s4 | 90 + 0 | 55 / 15 | 15 | 0.145 | 23 |
+| unet | 90 + 0 | 55 / 15 | 30 | 0.172 | 57 |
+| unet_optical | 97 + 0 | 55 / 15 | 30 | 0.260 | 60 |
+| unet_optical_s1 | 97 + 0 | 55 / 15 | 30 | 0.285 | 59 |
+| unet_optical_s2 | 97 + 0 | 55 / 15 | 30 | 0.336 | 60 |
+| unet_optical_s3 | 97 + 0 | 55 / 15 | 30 | 0.327 | 59 |
+| unet_optical_s4 | 97 + 0 | 55 / 15 | 30 | 0.334 | 59 |
+| unet_prithvi | 107 + 17 | 55 / 15 | 30 | 0.250 | 65 |
+| unet_prithvi_s1 | 107 + 17 | 55 / 15 | 30 | 0.276 | 64 |
+| unet_prithvi_s2 | 107 + 17 | 55 / 15 | 30 | 0.331 | 64 |
+| unet_prithvi_s3 | 107 + 17 | 55 / 15 | 30 | 0.366 | 65 |
+| unet_prithvi_s4 | 107 + 17 | 55 / 15 | 30 | 0.292 | 64 |
+| unet_s1 | 90 + 0 | 55 / 15 | 30 | 0.266 | 58 |
+| unet_s2 | 90 + 0 | 55 / 15 | 30 | 0.362 | 56 |
+| unet_s3 | 90 + 0 | 55 / 15 | 30 | 0.367 | 57 |
+| unet_s4 | 90 + 0 | 55 / 15 | 30 | 0.301 | 57 |
 
 ### Held-out year
 
@@ -103,29 +152,46 @@ Train: 40 scenes / 8 fires (35 scenes removed by the 20 km spatial buffer). Test
 | model | family | IoU | new-burn IoU | Δ new-burn IoU vs persistence+480 m | far-front IoU (>500 m) | Dice | Brier | ECE | ASSD (m) |
 |---|---|---|---|---|---|---|---|---|---|
 | buffer_tuned | baseline | 0.273 [0.190, 0.349] | 0.184 [0.131, 0.234] | +0.002 [-0.005, +0.010] | 0.000 [0.000, 0.000] | 0.401 | 0.086 | n/a | 866 |
-| wind_buffer | baseline | 0.274 [0.190, 0.353] | 0.183 [0.129, 0.233] | +0.001 [-0.007, +0.011] | 0.000 [0.000, 0.000] | 0.402 | 0.084 | n/a | 851 |
-| persistence_buf480m | baseline | 0.262 [0.183, 0.340] | 0.182 [0.130, 0.236] | ref | 0.000 [0.000, 0.000] | 0.389 | 0.095 | n/a | 937 |
-| ours_ca | learned | 0.263 [0.182, 0.342] | 0.177 [0.124, 0.229] | -0.005 [-0.019, +0.009] | 0.042 [0.026, 0.058] | 0.391 | 0.089 | 0.089 | 878 |
+| wind_buffer | baseline | 0.274 [0.195, 0.350] | 0.183 [0.130, 0.233] | +0.001 [-0.007, +0.012] | 0.000 [0.000, 0.000] | 0.402 | 0.084 | n/a | 851 |
+| persistence_buf480m | baseline | 0.262 [0.184, 0.340] | 0.182 [0.130, 0.234] | ref | 0.000 [0.000, 0.000] | 0.389 | 0.095 | n/a | 937 |
+| ours_ca | learned | 0.263 [0.182, 0.341] | 0.177 [0.125, 0.226] | -0.005 [-0.018, +0.008] | 0.042 [0.025, 0.058] | 0.391 | 0.089 | 0.089 | 876 |
 | front_logistic_phys | hybrid | 0.234 [0.162, 0.297] | 0.170 [0.118, 0.217] | -0.012 [-0.040, +0.012] | 0.083 [0.047, 0.120] | 0.355 | 0.046 | 0.042 | 1346 |
-| farsite | physics | 0.236 [0.162, 0.304] | 0.169 [0.116, 0.214] | -0.014 [-0.036, +0.010] | 0.074 [0.042, 0.111] | 0.359 | 0.120 | n/a | 952 |
+| farsite | physics | 0.236 [0.161, 0.304] | 0.168 [0.116, 0.214] | -0.014 [-0.037, +0.009] | 0.074 [0.042, 0.111] | 0.359 | 0.120 | n/a | 955 |
 | front_logistic | learned | 0.222 [0.154, 0.279] | 0.159 [0.110, 0.201] | -0.023 [-0.057, +0.004] | 0.069 [0.036, 0.102] | 0.339 | 0.047 | 0.047 | 1574 |
-| pyretechnics | physics | 0.218 [0.152, 0.281] | 0.154 [0.105, 0.197] | -0.029 [-0.053, -0.004] | 0.075 [0.044, 0.105] | 0.335 | 0.140 | n/a | 1096 |
-| elmfire | physics | 0.195 [0.131, 0.263] | 0.138 [0.092, 0.183] | -0.044 [-0.071, -0.019] | 0.074 [0.044, 0.101] | 0.306 | 0.171 | n/a | 1406 |
-| hybrid | learned | 0.201 [0.132, 0.263] | 0.128 [0.081, 0.171] | -0.054 [-0.087, -0.022] | 0.065 [0.037, 0.097] | 0.315 | 0.111 | 0.134 | 2468 |
-| unet_prithvi | learned | 0.168 [0.111, 0.219] | 0.117 [0.076, 0.154] | -0.065 [-0.102, -0.030] | 0.078 [0.045, 0.109] | 0.270 | 0.121 | 0.175 | 2904 |
-| unet_optical | learned | 0.138 [0.092, 0.183] | 0.096 [0.059, 0.133] | -0.087 [-0.126, -0.050] | 0.060 [0.036, 0.086] | 0.230 | 0.215 | 0.328 | 3332 |
-| pixel_logistic | learned | 0.118 [0.071, 0.167] | 0.085 [0.049, 0.122] | -0.098 [-0.138, -0.063] | 0.053 [0.030, 0.077] | 0.196 | 0.229 | 0.403 | 4462 |
-| unet | learned | 0.132 [0.092, 0.165] | 0.082 [0.052, 0.108] | -0.100 [-0.146, -0.060] | 0.049 [0.030, 0.069] | 0.223 | 0.228 | 0.343 | 3036 |
-| persistence | baseline | 0.242 [0.172, 0.308] | 0.000 [0.000, 0.000] | -0.203 [-0.244, -0.166] | 0.000 [0.000, 0.000] | 0.365 | 0.068 | n/a | 704 |
+| pyretechnics | physics | 0.218 [0.149, 0.280] | 0.154 [0.105, 0.196] | -0.029 [-0.052, -0.004] | 0.075 [0.046, 0.107] | 0.335 | 0.140 | n/a | 1096 |
+| elmfire | physics | 0.196 [0.131, 0.263] | 0.138 [0.092, 0.183] | -0.044 [-0.071, -0.019] | 0.074 [0.044, 0.101] | 0.306 | 0.171 | n/a | 1406 |
+| fusion | learned | 0.202 [0.147, 0.245] | 0.136 [0.097, 0.168] | -0.046 [-0.084, -0.018] | 0.072 [0.046, 0.096] | 0.317 | 0.137 | 0.231 | 1923 |
+| unet_optical | learned | 0.198 [0.140, 0.246] | 0.132 [0.091, 0.167] | -0.051 [-0.084, -0.022] | 0.072 [0.045, 0.096] | 0.311 | 0.129 | 0.184 | 2146 |
+| hybrid | learned | 0.193 [0.139, 0.243] | 0.130 [0.089, 0.167] | -0.052 [-0.081, -0.027] | 0.073 [0.046, 0.098] | 0.305 | 0.125 | 0.166 | 2451 |
+| fusion_optical | learned | 0.190 [0.141, 0.234] | 0.128 [0.094, 0.158] | -0.055 [-0.096, -0.026] | 0.070 [0.043, 0.094] | 0.300 | 0.146 | 0.233 | 2327 |
+| unet | learned | 0.164 [0.111, 0.212] | 0.112 [0.074, 0.147] | -0.071 [-0.103, -0.042] | 0.066 [0.039, 0.090] | 0.263 | 0.186 | 0.291 | 3088 |
+| unet_prithvi | learned | 0.170 [0.114, 0.222] | 0.111 [0.070, 0.147] | -0.071 [-0.104, -0.044] | 0.064 [0.040, 0.087] | 0.272 | 0.139 | 0.185 | 2860 |
+| pixel_logistic | learned | 0.102 [0.061, 0.142] | 0.070 [0.042, 0.097] | -0.112 [-0.147, -0.080] | 0.042 [0.025, 0.060] | 0.171 | 0.267 | 0.449 | 4607 |
+| persistence | baseline | 0.242 [0.168, 0.309] | 0.000 [0.000, 0.000] | -0.203 [-0.245, -0.165] | 0.000 [0.000, 0.000] | 0.365 | 0.068 | n/a | 704 |
 
 Means over fires (each fire's scenes averaged first); brackets are 95 % CIs from 2,000 bootstrap resamples of test fires.
 
 
+Seed spread: each learned model's mean new-burn IoU over test fires, per training seed (the rows above average every scene over these seeds before bootstrapping fires):
+
+| model | seeds | fires | mean | min | max | max - min |
+|---|---|---|---|---|---|---|
+| fusion | 5 | 10 | 0.136 | 0.125 | 0.145 | 0.020 |
+| fusion_optical | 5 | 9 | 0.142 | 0.098 | 0.167 | 0.069 |
+| hybrid | 5 | 10 | 0.130 | 0.112 | 0.142 | 0.030 |
+| pixel_logistic | 5 | 10 | 0.070 | 0.058 | 0.085 | 0.027 |
+| unet | 5 | 10 | 0.112 | 0.083 | 0.152 | 0.070 |
+| unet_optical | 5 | 10 | 0.132 | 0.096 | 0.157 | 0.061 |
+| unet_prithvi | 5 | 10 | 0.111 | 0.093 | 0.134 | 0.041 |
+
+Per-seed means over the fires every seed of the model was scored on.
+
 Research questions (paired Δ in new-burn IoU over test fires, 95 % CI):
 
-1. Learned satellite features beyond engineered variables: U-Net+Prithvi vs U-Net: +0.035 [+0.008, +0.060] → better; raw optical U-Net vs U-Net: +0.014 [-0.000, +0.028] → not distinguishable.
-2. Spatial multimodal learning vs per-pixel engineered model: U-Net vs pixel-logistic: -0.003 [-0.020, +0.018] → not distinguishable.
-3. Physics vs learned, and hybrid: pyretechnics vs U-Net+Prithvi: +0.037 [+0.005, +0.067] → better; ELMFIRE vs U-Net+Prithvi: +0.021 [-0.012, +0.053] → not distinguishable; FARSITE vs U-Net+Prithvi: +0.052 [+0.017, +0.084] → better; hybrid vs U-Net+Prithvi: +0.011 [-0.005, +0.027] → not distinguishable; hybrid vs pyretechnics: -0.026 [-0.057, +0.008] → not distinguishable.
+1. Learned satellite features beyond engineered variables: U-Net+Prithvi vs U-Net: -0.001 [-0.011, +0.011] → not distinguishable; raw optical U-Net vs U-Net: +0.020 [+0.008, +0.034] → better.
+2. Spatial multimodal learning vs per-pixel engineered model: U-Net vs pixel-logistic: +0.042 [+0.028, +0.055] → better.
+3. Physics vs learned, and hybrid: pyretechnics vs U-Net+Prithvi: +0.042 [+0.020, +0.064] → better; ELMFIRE vs U-Net+Prithvi: +0.027 [+0.003, +0.050] → better; FARSITE vs U-Net+Prithvi: +0.057 [+0.037, +0.077] → better; hybrid vs U-Net+Prithvi: +0.019 [+0.006, +0.031] → better; hybrid vs pyretechnics: -0.023 [-0.048, +0.000] → not distinguishable.
+4. Per-modality fusion vs early fusion (same trunk): fusion vs U-Net: +0.025 [+0.013, +0.037] → better; fusion vs U-Net, with optical: -0.004 [-0.018, +0.011] → not distinguishable.
 
 
 Regime breakdown (held-out year), mean new-burn IoU over test scenes:
@@ -137,15 +203,17 @@ Regime breakdown (held-out year), mean new-burn IoU over test scenes:
 | farsite | 0.156 | 0.190 | 0.201 | 0.210 | 0.218 | 0.080 |
 | front_logistic | 0.140 | 0.176 | 0.208 | 0.208 | 0.194 | 0.093 |
 | front_logistic_phys | 0.148 | 0.194 | 0.221 | 0.219 | 0.214 | 0.097 |
-| hybrid | 0.111 | 0.159 | 0.162 | 0.168 | 0.155 | 0.088 |
+| fusion | 0.137 | 0.152 | 0.159 | 0.171 | 0.158 | 0.104 |
+| fusion_optical | 0.130 | 0.142 | 0.151 | 0.174 | 0.142 | 0.090 |
+| hybrid | 0.129 | 0.152 | 0.152 | 0.171 | 0.160 | 0.078 |
 | ours_ca | 0.178 | 0.197 | 0.217 | 0.217 | 0.234 | 0.105 |
 | persistence | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
 | persistence_buf480m | 0.174 | 0.219 | 0.213 | 0.211 | 0.238 | 0.128 |
-| pixel_logistic | 0.075 | 0.087 | 0.124 | 0.119 | 0.121 | 0.016 |
+| pixel_logistic | 0.065 | 0.072 | 0.099 | 0.098 | 0.100 | 0.014 |
 | pyretechnics | 0.134 | 0.179 | 0.186 | 0.183 | 0.208 | 0.071 |
-| unet | 0.066 | 0.067 | 0.127 | 0.097 | 0.112 | 0.028 |
-| unet_optical | 0.075 | 0.095 | 0.137 | 0.115 | 0.132 | 0.033 |
-| unet_prithvi | 0.104 | 0.140 | 0.146 | 0.152 | 0.146 | 0.070 |
+| unet | 0.099 | 0.123 | 0.150 | 0.144 | 0.146 | 0.057 |
+| unet_optical | 0.124 | 0.156 | 0.150 | 0.165 | 0.153 | 0.093 |
+| unet_prithvi | 0.103 | 0.119 | 0.139 | 0.138 | 0.148 | 0.048 |
 | wind_buffer | 0.186 | 0.216 | 0.214 | 0.211 | 0.235 | 0.145 |
 
 Wind terciles on max HRRR 10 m wind over the horizon (cuts 5.7, 7.0 m/s); terrain terciles on within-scene slope std (cuts 7.5°, 8.4°).
@@ -157,22 +225,52 @@ Spread baselines (`modeling/spread`), selected on training fires only:
 | buffer_tuned | 31 | radius 360 m, downwind 0 m per m/s of wind | 0.130 |  |
 | front_logistic | 31 | threshold 0.14 | 0.152 | near_4km -1.15, near_1p5km +1.11, downwind_cos +0.82, goes_near +0.75 |
 | front_logistic_phys | 31 | threshold 0.14 | 0.164 | near_4km -1.48, physics_near_1km +0.86, goes_near +0.76, downwind_cos +0.70 |
-| ours_ca | 31 | threshold 0.74, tau 0.89 h | 0.159 | base 21 m/h, wind +0.004/(m/s), downwind +0.106/(m/s), upslope +3.03 |
+| ours_ca | 31 | threshold 0.76, tau 0.89 h | 0.159 | base 21 m/h, wind +0.005/(m/s), downwind +0.106/(m/s), upslope +3.02 |
 | wind_buffer | 31 | radius 300 m, downwind 50 m per m/s of wind | 0.131 |  |
 
 Training runs:
 
 | run | channels (scene + extra) | fit / val scenes | epochs | best val IoU | seconds |
 |---|---|---|---|---|---|
-| hybrid | 108 + 18 | 30 / 10 | 30 | 0.207 | 115 |
-| pixel_logistic | 90 + 0 | 30 / 10 | 15 | 0.168 | 18 |
-| unet | 90 + 0 | 30 / 10 | 30 | 0.203 | 96 |
-| unet_optical | 97 + 0 | 30 / 10 | 30 | 0.185 | 102 |
-| unet_prithvi | 107 + 17 | 30 / 10 | 30 | 0.166 | 122 |
+| fusion | 90 + 0 | 30 / 10 | 30 | 0.223 | 63 |
+| fusion_optical | 97 + 0 | 30 / 10 | 30 | 0.215 | 69 |
+| fusion_optical_s1 | 97 + 0 | 30 / 10 | 30 | 0.174 | 69 |
+| fusion_optical_s2 | 97 + 0 | 30 / 10 | 30 | 0.074 | 69 |
+| fusion_optical_s3 | 97 + 0 | 30 / 10 | 30 | 0.266 | 69 |
+| fusion_optical_s4 | 97 + 0 | 30 / 10 | 30 | 0.213 | 69 |
+| fusion_s1 | 90 + 0 | 30 / 10 | 30 | 0.123 | 64 |
+| fusion_s2 | 90 + 0 | 30 / 10 | 30 | 0.064 | 63 |
+| fusion_s3 | 90 + 0 | 30 / 10 | 30 | 0.296 | 64 |
+| fusion_s4 | 90 + 0 | 30 / 10 | 30 | 0.202 | 64 |
+| hybrid | 108 + 18 | 30 / 10 | 30 | 0.206 | 62 |
+| hybrid_s1 | 108 + 18 | 30 / 10 | 30 | 0.114 | 62 |
+| hybrid_s2 | 108 + 18 | 30 / 10 | 30 | 0.078 | 62 |
+| hybrid_s3 | 108 + 18 | 30 / 10 | 30 | 0.302 | 62 |
+| hybrid_s4 | 108 + 18 | 30 / 10 | 30 | 0.182 | 62 |
+| pixel_logistic | 90 + 0 | 30 / 10 | 15 | 0.168 | 22 |
+| pixel_logistic_s1 | 90 + 0 | 30 / 10 | 15 | 0.030 | 22 |
+| pixel_logistic_s2 | 90 + 0 | 30 / 10 | 15 | 0.026 | 22 |
+| pixel_logistic_s3 | 90 + 0 | 30 / 10 | 15 | 0.096 | 22 |
+| pixel_logistic_s4 | 90 + 0 | 30 / 10 | 15 | 0.086 | 22 |
+| unet | 90 + 0 | 30 / 10 | 30 | 0.204 | 54 |
+| unet_optical | 97 + 0 | 30 / 10 | 30 | 0.198 | 57 |
+| unet_optical_s1 | 97 + 0 | 30 / 10 | 30 | 0.098 | 58 |
+| unet_optical_s2 | 97 + 0 | 30 / 10 | 30 | 0.084 | 57 |
+| unet_optical_s3 | 97 + 0 | 30 / 10 | 30 | 0.260 | 57 |
+| unet_optical_s4 | 97 + 0 | 30 / 10 | 30 | 0.191 | 58 |
+| unet_prithvi | 107 + 17 | 30 / 10 | 30 | 0.162 | 61 |
+| unet_prithvi_s1 | 107 + 17 | 30 / 10 | 30 | 0.097 | 61 |
+| unet_prithvi_s2 | 107 + 17 | 30 / 10 | 30 | 0.070 | 62 |
+| unet_prithvi_s3 | 107 + 17 | 30 / 10 | 30 | 0.299 | 62 |
+| unet_prithvi_s4 | 107 + 17 | 30 / 10 | 30 | 0.135 | 62 |
+| unet_s1 | 90 + 0 | 30 / 10 | 30 | 0.073 | 54 |
+| unet_s2 | 90 + 0 | 30 / 10 | 30 | 0.069 | 54 |
+| unet_s3 | 90 + 0 | 30 / 10 | 30 | 0.225 | 55 |
+| unet_s4 | 90 + 0 | 30 / 10 | 30 | 0.162 | 54 |
 
 ## Generalization
 
-Learned models were re-trained per split and scored only on that split's test fires. held-out fire: best learned model `unet_optical` new-burn IoU 0.155; held-out year: best learned model `ours_ca` new-burn IoU 0.177.
+Learned models were re-trained per split and scored only on that split's test fires. held-out fire: best learned model `ours_ca` new-burn IoU 0.137; held-out year: best learned model `ours_ca` new-burn IoU 0.177.
 
 ## Caveats
 
@@ -180,4 +278,4 @@ Learned models were re-trained per split and scored only on that split's test fi
 - **Physics inputs:** physics models use dry-season moisture scenarios (dead 100 h from gridMET) and are not calibrated per fire. LANDFIRE LF2016 predates 2017–2021 disturbances (partly covered by the fire-history layer).
 - **Prithvi scale:** Prithvi was pre-trained at 30 m HLS; this experiment feeds 60 m Sentinel-2 reflectance, frozen, through 16 train-fitted PCA components.
 - **Sample size:** the dataset is small (tens of fires). The CIs are wide, and differences whose CI includes 0 should not be read as effects.
-- **Reproducibility:** training used Apple MPS, which is fast but not bitwise reproducible. CPU runs are reproducible (tested).
+- **Reproducibility:** GPU training (CUDA, Apple MPS) is fast but not bitwise reproducible; CPU runs are (tested). Single-seed learned results moved by up to ±0.03 new-burn IoU between runs, so learned models are compared on seed-averaged predictions where several seeds exist.

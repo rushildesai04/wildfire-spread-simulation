@@ -1,20 +1,28 @@
 """Write docs/RESULTS.md from evaluation records. Every number in the report is computed here
 from data/evaluations/exp_*/records.jsonl; claims are only made when a fire-bootstrap 95 %
-CI excludes zero."""
+CI excludes zero (research-question comparisons: when the Holm-corrected sign-flip p < 0.05)."""
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from wildfire.core.dataset import read_index
-from wildfire.evaluation.reports import bootstrap_by_fire, fire_level_means, read_records
+from wildfire.evaluation.reports import (
+    bootstrap_by_fire,
+    fire_level_means,
+    holm_adjust,
+    paired_permutation_test,
+    read_records,
+)
 
 METRICS = ("iou", "new_iou", "far_iou", "dice", "precision", "recall", "brier", "ece", "assd_m")
 REF = "persistence_buf480m"
@@ -30,14 +38,100 @@ def _ci(row: dict[str, Any]) -> str:
     return f"{row['mean']:.3f} [{row['ci_low']:.3f}, {row['ci_high']:.3f}]"
 
 
+SPLIT_SUFFIXES = ("-fire", "-year", "-region")
+
+
 def _base(name: str) -> str:
-    return name.rsplit("-", 1)[0] if name.endswith(("-fire", "-year")) else name
+    return name.rsplit("-", 1)[0] if name.endswith(SPLIT_SUFFIXES) else name
+
+
+_SEED = re.compile(r"^(?P<model>.+)_s(?P<seed>\d+)(?P<split>-(fire|year|region))$")
+
+
+def _seed_of(name: str) -> tuple[str, int]:
+    """'unet_s3-fire' -> ('unet-fire', 3); names without a seed suffix are seed 0."""
+    m = _SEED.match(name)
+    return (m["model"] + m["split"], int(m["seed"])) if m else (name, 0)
+
+
+def average_seeds(recs: list[Any]) -> tuple[list[Any], dict[str, dict[int, list[Any]]]]:
+    """Collapse the seeds of each learned model into one record per scene.
+
+    Every numeric metric is the mean over the model's seeds on that scene; calibration bins
+    are pooled. Returns the averaged records and model -> seed -> that seed's own records.
+    A model whose seeds were not all scored on the same scenes is an error, not averaged.
+    """
+    by_model: dict[str, dict[int, list[Any]]] = defaultdict(lambda: defaultdict(list))
+    for r in recs:
+        model, seed = _seed_of(r.model_name)
+        by_model[model][seed].append(r)
+    out: list[Any] = []
+    seeded = {m: dict(v) for m, v in by_model.items() if len(v) > 1}
+    for model, seeds in by_model.items():
+        if model not in seeded:
+            out += next(iter(seeds.values()))
+            continue
+        scenes = {s: {r.scene_id: r for r in rs} for s, rs in seeds.items()}
+        ids = {frozenset(v) for v in scenes.values()}
+        if len(ids) != 1:
+            raise ValueError(f"{model}: seeds were scored on different scenes")
+        for sid in sorted(next(iter(ids))):
+            group = [scenes[s][sid] for s in sorted(scenes)]
+            metrics: dict[str, float | int | None] = {}
+            for k in group[0].metrics:
+                vals = [g.metrics.get(k) for g in group]
+                ok = [float(v) for v in vals if v is not None and not np.isnan(float(v))]
+                metrics[k] = float(np.mean(ok)) if ok else None
+            rel = None
+            if all(g.reliability for g in group):
+                rel = [
+                    (sum(b[0] for b in bins), sum(b[1] for b in bins), sum(b[2] for b in bins))
+                    for bins in zip(*(g.reliability for g in group), strict=True)
+                ]
+            out.append(
+                group[0].model_copy(
+                    update={"model_name": model, "metrics": metrics, "reliability": rel}
+                )
+            )
+    return out, seeded
+
+
+def _seed_table(seeded: dict[str, dict[int, list[Any]]]) -> list[str]:
+    if not seeded:
+        return []
+    out = [
+        "",
+        "Seed spread: each learned model's mean new-burn IoU over test fires, per training seed "
+        "(the rows above average every scene over these seeds before bootstrapping fires):",
+        "",
+        "| model | seeds | fires | mean | min | max | max - min |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for model in sorted(seeded):
+        pers = [
+            fire_level_means(rs, "new_iou").get(rs[0].model_name, {})
+            for rs in seeded[model].values()
+        ]
+        # Only fires every seed was scored on: a seed whose IoU is undefined on all of a
+        # fire's scenes (nothing predicted, nothing burned) would otherwise drop that fire.
+        common = set.intersection(*(set(p) for p in pers))
+        if not common:
+            continue
+        vals = [float(np.mean([p[f] for f in common])) for p in pers]
+        out.append(
+            f"| {_base(model)} | {len(vals)} | {len(common)} | {np.mean(vals):.3f} | "
+            f"{min(vals):.3f} | {max(vals):.3f} | {max(vals) - min(vals):.3f} |"
+        )
+    out.append("")
+    out.append("Per-seed means over the fires every seed of the model was scored on.")
+    return out
 
 
 def _split_section(
     split: str, recs: list[Any], split_meta: dict[str, Any], runs: Path
 ) -> list[str]:
     out = [f"### Held-out {split}", ""]
+    recs, seeded = average_seeds(recs)
     train_f = split_meta["train_fires"]
     removed = len((split_meta.get("buffer") or {}).get("removed_from_train", []))
     scenes = {r.scene_id for r in recs}
@@ -96,6 +190,7 @@ def _split_section(
         "2,000 bootstrap resamples of test fires."
     )
     out.append("")
+    out += _seed_table(seeded)
     out += _rq(recs, split)
     out += _regimes(recs, split)
     out += _training(runs / split)
@@ -212,30 +307,213 @@ def _training(runs: Path) -> list[str]:
     ]
 
 
-def _rq(recs: list[Any], split: str) -> list[str]:
-    def d(a: str, b: str) -> str:
-        rows = {r["model_name"]: r for r in bootstrap_by_fire(recs, "new_iou", baseline=f"{b}")}
-        return _sig(rows.get(a, {}))
+# Pre-registered research-question comparisons (model, baseline), suffix "-{split}" added to
+# learned models. They form ONE family per split for the Holm correction; do not add
+# comparisons after looking at results without saying so in the report.
+RQ_FAMILY: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
+    (
+        "1",
+        "Learned satellite features beyond engineered variables",
+        (
+            ("U-Net+Prithvi vs U-Net", "unet_prithvi*", "unet*"),
+            ("raw optical U-Net vs U-Net", "unet_optical*", "unet*"),
+        ),
+    ),
+    (
+        "2",
+        "Spatial multimodal learning vs per-pixel engineered model",
+        (("U-Net vs pixel-logistic", "unet*", "pixel_logistic*"),),
+    ),
+    (
+        "3",
+        "Physics vs learned, and hybrid",
+        (
+            ("pyretechnics vs U-Net+Prithvi", "pyretechnics", "unet_prithvi*"),
+            ("ELMFIRE vs U-Net+Prithvi", "elmfire", "unet_prithvi*"),
+            ("FARSITE vs U-Net+Prithvi", "farsite", "unet_prithvi*"),
+            ("hybrid vs U-Net+Prithvi", "hybrid*", "unet_prithvi*"),
+            ("hybrid vs pyretechnics", "hybrid*", "pyretechnics"),
+        ),
+    ),
+    (
+        "4",
+        "Per-modality fusion vs early fusion (same trunk)",
+        (
+            ("fusion vs U-Net", "fusion*", "unet*"),
+            ("fusion vs U-Net, with optical", "fusion_optical*", "unet_optical*"),
+        ),
+    ),
+    (
+        "5",
+        "Our self-supervised multimodal encoder (JEPA) features",
+        (
+            ("U-Net+JEPA vs U-Net with optical", "unet_jepa*", "unet_optical*"),
+            ("U-Net+JEPA vs U-Net+Prithvi", "unet_jepa*", "unet_prithvi*"),
+            ("fusion+JEPA vs fusion with optical", "fusion_jepa*", "fusion_optical*"),
+        ),
+    ),
+)
 
-    s = f"-{split}"
-    return [
+
+def rq_tests(recs: list[Any], split: str, metric: str = "new_iou") -> list[dict[str, Any]]:
+    """Every RQ comparison present in ``recs``: fire-bootstrap CI, sign-flip p, Holm p."""
+
+    def name(n: str) -> str:
+        return n[:-1] + f"-{split}" if n.endswith("*") else n
+
+    rows: list[dict[str, Any]] = []
+    for rq, _, comps in RQ_FAMILY:
+        for label, a, b in comps:
+            a, b = name(a), name(b)
+            boot = {r["model_name"]: r for r in bootstrap_by_fire(recs, metric, baseline=b)}
+            t = paired_permutation_test(recs, metric, a, b)
+            if t is None or "diff" not in boot.get(a, {}):
+                rows.append({"rq": rq, "label": label, "model": a, "baseline": b})
+                continue
+            rows.append({"rq": rq, "label": label, **boot[a], **t})
+    tested = [r for r in rows if "p" in r]
+    for r, adj in zip(tested, holm_adjust([r["p"] for r in tested]), strict=True):
+        r["p_holm"] = adj
+    return rows
+
+
+def _rq_cell(r: dict[str, Any]) -> str:
+    if "p_holm" not in r:
+        return f"{r['label']}: n/a"
+    lo, hi = r["diff_ci_low"], r["diff_ci_high"]
+    sig = r["p_holm"] < 0.05
+    word = ("better" if r["diff"] > 0 else "worse") if sig else "not distinguishable"
+    return (
+        f"{r['label']}: {r['diff']:+.3f} [{lo:+.3f}, {hi:+.3f}], "
+        f"p={r['p']:.3g}, Holm p={r['p_holm']:.3g} ({r['n_fires']} fires) → {word}"
+    )
+
+
+def _rq(recs: list[Any], split: str) -> list[str]:
+    rows = rq_tests(recs, split)
+    n = sum("p_holm" in r for r in rows)
+    out = [
         "",
-        "Research questions (paired Δ in new-burn IoU over test fires, 95 % CI):",
-        "",
-        f"1. Learned satellite features beyond engineered variables: U-Net+Prithvi vs U-Net: {d('unet_prithvi' + s, 'unet' + s)}; "
-        f"raw optical U-Net vs U-Net: {d('unet_optical' + s, 'unet' + s)}.",
-        f"2. Spatial multimodal learning vs per-pixel engineered model: U-Net vs pixel-logistic: {d('unet' + s, 'pixel_logistic' + s)}.",
-        f"3. Physics vs learned, and hybrid: pyretechnics vs U-Net+Prithvi: {d('pyretechnics', 'unet_prithvi' + s)}; "
-        f"ELMFIRE vs U-Net+Prithvi: {d('elmfire', 'unet_prithvi' + s)}; FARSITE vs U-Net+Prithvi: {d('farsite', 'unet_prithvi' + s)}; "
-        f"hybrid vs U-Net+Prithvi: {d('hybrid' + s, 'unet_prithvi' + s)}; hybrid vs pyretechnics: {d('hybrid' + s, 'pyretechnics')}.",
+        "Research questions (paired Δ new-burn IoU over test fires, fire-bootstrap 95 % CI; "
+        "two-sided sign-flip permutation p over fires; Holm correction over the "
+        f"{n} pre-registered comparisons of this split; a claim needs Holm p < 0.05):",
         "",
     ]
+    for rq, title, _ in RQ_FAMILY:
+        cells = [_rq_cell(r) for r in rows if r["rq"] == rq]
+        out.append(f"{rq}. {title}: " + "; ".join(cells) + ".")
+    return [*out, ""]
+
+
+def _years(ys: Any) -> str:
+    ys = sorted({int(y) for y in ys})
+    if not ys:
+        return "?"
+    if ys == list(range(ys[0], ys[-1] + 1)) and len(ys) > 2:
+        return f"{ys[0]}–{ys[-1]}"
+    return ", ".join(map(str, ys))
+
+
+def setup_facts(entries: list[Any], configs: Path, year_split: Path | None) -> dict[str, Any]:
+    """Facts for the Setup text, derived from the merged index, the fire configs that define
+    its fires (cohort size threshold, per-year LANDFIRE vintage and GOES satellite) and the
+    held-out-year split file, so the text follows the data instead of hard-coded strings."""
+    import yaml
+
+    fire_ids = {e.fire_id for e in entries}
+    min_acres: set[float] = set()
+    era: dict[int, tuple[str, str]] = {}  # fire year -> (LANDFIRE version, GOES satellite)
+    for path in sorted(configs.glob("experiment_*.yaml")):
+        cfg = yaml.safe_load(path.read_text()) or {}
+        mine = [f for f in cfg.get("fires") or [] if f["fire_id"] in fire_ids]
+        if not mine:
+            continue
+        sel = (cfg.get("_catalog") or {}).get("selection") or {}
+        if "min_final_acres" in sel:
+            min_acres.add(float(sel["min_final_acres"]))
+        tpl = yaml.safe_load((path.parent / cfg["template"]).read_text())
+        params = {ly["provider"]: ly.get("params") or {} for ly in tpl["layers"]}
+        lf = str(params.get("landfire_lfps", {}).get("version", "?"))
+        goes = str(params.get("goes_fdc", {}).get("satellite", "?"))
+        for f in mine:
+            era[int(f["fire_id"][:4])] = (lf, goes)
+    gaps: Counter[float] = Counter()
+    by_fire: dict[str, list[datetime]] = defaultdict(list)
+    for e in entries:
+        by_fire[e.fire_id].append(e.as_of)
+    for times in by_fire.values():
+        times.sort()
+        gaps.update(round((b - a).total_seconds() / 3600, 1) for a, b in pairwise(times))
+    step = gaps.most_common(1)[0][0] if gaps else None
+    year_test: list[str] = []
+    year_train: list[int] = []
+    if year_split is not None and year_split.exists():
+        meta = json.loads(year_split.read_text())
+        year_test = [str(g) for g in meta.get("test_groups") or []]
+        train = set(meta.get("train") or [])
+        year_train = sorted({e.year for e in entries if e.scene_id in train})
+    return {
+        "min_acres": min(min_acres) if min_acres else None,
+        "era": dict(sorted(era.items())),
+        "step_h": step,
+        "year_test": year_test,
+        "year_train": year_train,
+    }
+
+
+def _era_text(era: dict[int, tuple[str, str]], idx: int) -> str:
+    """'2020, 2021: LF2016; 2023: LF2022' for idx 0 (LANDFIRE) or 1 (GOES)."""
+    groups: dict[str, list[int]] = defaultdict(list)
+    for y, v in era.items():
+        groups[v[idx]].append(y)
+    return "; ".join(f"{_years(ys)}: {v}" for v, ys in groups.items())
 
 
 def write_results(
-    data: Path, index: Path, splits: dict[str, Path], learned: dict[str, Any], out: Path
+    data: Path,
+    index: Path,
+    splits: dict[str, Path],
+    learned: dict[str, Any],
+    out: Path,
+    configs: Path | None = None,
 ) -> None:
     entries = read_index(index)
+    facts = setup_facts(entries, configs or out.parent.parent / "configs", splits.get("year"))
+    acres = f"{facts['min_acres']:,.0f}" if facts["min_acres"] else "?"
+    step_h = facts["step_h"]
+    cadence = (
+        f"{step_h:g} h" if step_h is not None else "?"
+    )  # most common gap between a fire's scenes
+    lf_versions = sorted({v[0] for v in facts["era"].values()})
+    goes_sats = sorted({v[1] for v in facts["era"].values()})
+    lf_text = (
+        f"LANDFIRE {lf_versions[0]}"
+        if len(lf_versions) == 1
+        else f"LANDFIRE by fire year ({_era_text(facts['era'], 0)})"
+    )
+    year_text = (
+        f"train {_years(facts['year_train'])}, test {_years(facts['year_test'])}"
+        if facts["year_test"]
+        else "not run"
+    )
+    goes_text = ", ".join(s.replace("goes", "GOES-") for s in goes_sats) or "?"
+    if len(goes_sats) > 1:
+        goes_text += f" ({_era_text(facts['era'], 1)})"
+    if lf_versions == ["LF2016"]:
+        vintage_caveat = "LANDFIRE LF2016 predates 2017–2021 disturbances (partly covered by the fire-history layer)."
+    else:
+        vintage_caveat = (
+            f"LANDFIRE vintages differ by fire year ({_era_text(facts['era'], 0)}); each predates its fire year, "
+            "and older vintages miss recent disturbances (partly covered by the fire-history layer)."
+        )
+        if len(goes_sats) > 1:
+            vintage_caveat += (
+                f" The GOES-West satellite also changes ({_era_text(facts['era'], 1)})."
+            )
+        vintage_caveat += (
+            " Both are covariate shifts aligned with the held-out-year split "
+            "(partly the point of a forward-in-time test)."
+        )
     commit = subprocess.run(
         ["git", "rev-parse", "--short", "HEAD"],
         capture_output=True,
@@ -252,9 +530,17 @@ def write_results(
         "",
         "## Setup",
         "",
-        f"- **Fires:** {len({e.fire_id for e in entries})} California wildfires from {years[0]}–{years[-1]} with final size ≥ 40,000 acres "
-        "(NIFC WFIGS catalogue). Scene boxes are 20 km, centred on the point of origin.",
-        f"- **Scenes:** {len(entries)} scenes (60 m grid), with reference times every 48 h starting 24 h after discovery and running for up to 12 days.",
+        f"- **Fires:** {len({e.fire_id for e in entries})} western US wildfires from {years[0]}–{years[-1]} with final size ≥ {acres} acres "
+        "(NIFC WFIGS catalogue), by fire region (GACC): "
+        + ", ".join(
+            f"{r} {n}"
+            for r, n in sorted(
+                Counter(e.region for e in {e.fire_id: e for e in entries}.values()).items(),
+                key=lambda t: -t[1],
+            )
+        )
+        + ". Scene boxes are 20 km, centred on the point of origin.",
+        f"- **Scenes:** {len(entries)} scenes (60 m grid), with reference times every {cadence} starting 24 h after discovery and running for up to 12 days.",
         "- **Target:** VIIRS (S-NPP, standard processing) active-fire detections in (as_of, as_of+24 h]. "
         "Inputs use detections ≥ 3 h before as_of.",
         "- **Scored scenes:** only scenes with at least one burning cell at as_of are scored (the spread task), for every model alike. "
@@ -267,7 +553,9 @@ def write_results(
         "  - Dice, Brier, ECE (mean of per-scene ECE, probabilistic models only: for a 0/1 forecast ECE equals Brier), and boundary ASSD.",
         "  - Probabilistic predictions are thresholded at 0.5, except models that carry a decision threshold chosen on their training fires "
         "(`params.decision_threshold`, recorded per evaluation record).",
-        "- **Splits:** train scenes within 20 km of any test scene are removed regardless of date (spatial-only buffer). "
+        f"- **Splits:** held-out fire (30 % of fires), held-out year ({year_text}), held-out region "
+        "(test on NWCC, Oregon/Washington; train on every other region). "
+        "Train scenes within 20 km of any test scene are removed regardless of date (spatial-only buffer). "
         "A same-site fire one year earlier shares terrain, fuels and fire history with the test fire.",
         "- **Train-fitted spread baselines** (`modeling/spread`, fitted on each split's training fires only): "
         "`buffer_tuned` (isotropic radius grid-searched), `wind_buffer` (radius plus downwind reach proportional to HRRR wind), "
@@ -279,7 +567,8 @@ def write_results(
         "(soft IoU) on each split's training fires; P = sigmoid((24 h - arrival) / tau). The same equations run "
         "live in the demo.",
         f"- **Reference model:** `{REF}` (current fire buffered by 480 m).",
-        "- **Inputs:** every input passed the as-of temporal checks. LANDFIRE LF2016 uses the condition-date policy and is flagged.",
+        f"- **Inputs:** every input passed the as-of temporal checks. {lf_text} uses the condition-date policy and is flagged. "
+        f"GOES fire detections: {goes_text}.",
         "",
         "## Results",
         "",
@@ -296,7 +585,7 @@ def write_results(
     for split in splits:
         rec_path = data / "evaluations" / f"exp_{split}" / "records.jsonl"
         if rec_path.exists():
-            split_recs = read_records(rec_path)
+            split_recs, _ = average_seeds(read_records(rec_path))
             nn = {r.model_name for r in split_recs if r.model_family.value in ("learned", "hybrid")}
             per = fire_level_means(split_recs, "new_iou")
             best = max(
@@ -317,10 +606,73 @@ def write_results(
         "## Caveats",
         "",
         "- **Labels:** labels are VIIRS active-fire detections, not mapped perimeters. Cloud, smoke and overpass timing cause false negatives in the target.",
-        "- **Physics inputs:** physics models use dry-season moisture scenarios (dead 100 h from gridMET) and are not calibrated per fire. LANDFIRE LF2016 predates 2017–2021 disturbances (partly covered by the fire-history layer).",
+        "- **Physics inputs:** physics models use dry-season moisture scenarios (dead 100 h from gridMET) and are not calibrated per fire. "
+        + vintage_caveat,
         "- **Prithvi scale:** Prithvi was pre-trained at 30 m HLS; this experiment feeds 60 m Sentinel-2 reflectance, frozen, through 16 train-fitted PCA components.",
         "- **Sample size:** the dataset is small (tens of fires). The CIs are wide, and differences whose CI includes 0 should not be read as effects.",
-        "- **Reproducibility:** training used Apple MPS, which is fast but not bitwise reproducible. CPU runs are reproducible (tested).",
+        "- **Reproducibility:** GPU training (CUDA, Apple MPS) is fast but not bitwise reproducible; CPU runs are (tested). "
+        "Single-seed learned results moved by up to ±0.03 new-burn IoU between runs, so learned models are compared on seed-averaged predictions where several seeds exist.",
         "",
     ]
+    out.write_text("\n".join(lines))
+
+
+def write_ablations(data: Path, splits: dict[str, Path], bases: list[str], out: Path) -> None:
+    """docs/ABLATIONS.md: each fusion model with one modality hidden vs the full model."""
+    lines = [
+        "# Modality ablations (fusion, inference-time)",
+        "",
+        f"Generated {datetime.now(UTC):%Y-%m-%d %H:%M} UTC by `scripts/run_experiment.py --steps ablate`.",
+        "",
+        "Each trained fusion model is re-run on the test scenes with one modality hidden: the "
+        "modality gets zero weight in the per-pixel fusion softmax, as if its data were missing. "
+        "Models were trained with modality dropout (0.2), so a hidden modality is a situation "
+        "they have seen. Every scene is averaged over the training seeds first; Δ is the paired "
+        "difference to the same full model over test fires, with a 95 % fire-bootstrap CI.",
+        "",
+        "This measures how much the trained model **relies** on a modality. It is not the "
+        "modality's information value: a model retrained without it may compensate from the "
+        "others (retraining ablation, not run here).",
+        "",
+    ]
+    for split in splits:
+        rec_path = data / "evaluations" / f"exp_ablate_{split}" / "records.jsonl"
+        if not rec_path.exists():
+            lines += [f"## Held-out {split}", "", "(not evaluated)", ""]
+            continue
+        recs, seeded = average_seeds(read_records(rec_path))
+        lines += [f"## Held-out {split}", ""]
+        for base in bases:
+            full = f"{base}-{split}"
+            n_seeds = len(seeded.get(full, {0: []}))
+            boot = {
+                m: {r["model_name"]: r for r in bootstrap_by_fire(recs, m, baseline=full)}
+                for m in ("new_iou", "far_iou")
+            }
+            if full not in boot["new_iou"]:
+                continue
+            f_row = boot["new_iou"][full]
+            lines += [
+                f"### `{base}` ({n_seeds} seed(s); full model new-burn IoU {_ci(f_row)})",
+                "",
+                "| modality hidden | new-burn IoU | Δ new-burn IoU vs full | far-front IoU Δ |",
+                "|---|---|---|---|",
+            ]
+            prefix = f"{base}_drop_"
+            drops = sorted(
+                (m for m in boot["new_iou"] if m.startswith(prefix) and m.endswith(f"-{split}")),
+                key=lambda m: boot["new_iou"][m].get("diff", 0.0),
+            )
+            for m in drops:
+                modality = m[len(prefix) : -len(f"-{split}")]
+                far = boot["far_iou"].get(m, {})
+                far_d = (
+                    f"{far['diff']:+.3f} [{far['diff_ci_low']:+.3f}, {far['diff_ci_high']:+.3f}]"
+                    if "diff" in far
+                    else "n/a"
+                )
+                lines.append(
+                    f"| {modality} | {_ci(boot['new_iou'][m])} | {_sig(boot['new_iou'][m])} | {far_d} |"
+                )
+            lines.append("")
     out.write_text("\n".join(lines))

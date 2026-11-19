@@ -1,0 +1,22 @@
+# TrainConfig for fusion + JEPA: FusionNet on tensor_optical with JEPA PCA features as their own
+# modality ("jepa"), so the fusion weights and the ablation show how much the model relies on them.
+# Same as train_fusion apart from extra_features, so fusion_optical is its control.
+# jepa_features is per split: "{split}" is filled in by scripts/run_experiment.py.
+horizon_h: 24
+epochs: 30
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2
+seed: 0
+device: auto
+architecture: fusion
+modality_dropout: 0.2
+extra_features:
+- kind: jepa_pca
+  n_components: 16
+  jepa_features: "{split}"

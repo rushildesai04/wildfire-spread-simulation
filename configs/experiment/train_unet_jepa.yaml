@@ -1,0 +1,20 @@
+# TrainConfig: U-Net on tensor_optical + 16 PCA components of our JEPA encoder's features.
+# Same as train_unet apart from extra_features, so unet_optical is its control.
+# jepa_features is per split: "{split}" is filled in by scripts/run_experiment.py.
+horizon_h: 24
+epochs: 30
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2
+seed: 0
+device: auto
+architecture: unet
+extra_features:
+- kind: jepa_pca
+  n_components: 16
+  jepa_features: "{split}"

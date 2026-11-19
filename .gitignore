@@ -49,3 +49,4 @@ simulators/*/src/
 # Agent working state
 .claude/work/
 scripts/hpc/site.sh
+envs/

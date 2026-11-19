@@ -1,0 +1,16 @@
+# unet_traj: identical to train_unet.yaml; the comparison changes only the tensor spec
+# (tensor_engineered_traj.yaml adds the fire_progression layer). Opt-in via
+# scripts/run_experiment.py --with-models unet_traj.
+horizon_h: 24
+epochs: 30
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2
+seed: 0
+device: auto
+architecture: unet

@@ -65,6 +65,26 @@ class CATrainConfig:
     chunk_steps: int = 10
     seed: int = 0
     device: str = "cpu"
+    # --- ours_ca v2 (2026-11-19), all off by default (= v1) ---
+    rate_model: str = "linear"
+    """linear (v1) or mlp: + per-cell MLP residual on the log rate (1x1, zero-initialised, so
+    training starts at the linear model and the field is resolution-independent)."""
+    mlp_hidden: int = 16
+    use_growth: bool = False
+    """Add a drift along the recent growth direction (fire_progression centroids), >= 0."""
+    far_weight: float = 0.0
+    """Extra (1 - soft IoU) term on new cells > 500 m from the current fire: v1 is
+    conservative (far-front IoU 0.03 vs ~0.07 for the U-Nets on the 70-fire set)."""
+
+
+def _far_mask(b0: np.ndarray, res_m: float, far_m: float = 500.0) -> np.ndarray:
+    """Cells farther than ``far_m`` from the current fire (the evaluator's far domain)."""
+    from scipy import ndimage
+
+    burning = b0 >= 0.5
+    if not burning.any():
+        return np.ones(b0.shape, bool)
+    return ndimage.distance_transform_edt(~burning) * res_m > far_m
 
 
 def _pad_to(a: np.ndarray, h: int, w: int, fill: float = 0.0) -> np.ndarray:
@@ -90,8 +110,24 @@ def _shift_t(b: torch.Tensor, dr: int, dc: int, fill: float) -> torch.Tensor:
 
 
 class TorchCA(torch.nn.Module):
-    def __init__(self, n_static: int) -> None:
+    def __init__(self, n_static: int, mlp_hidden: int = 0, growth: bool = False) -> None:
         super().__init__()
+        self.mlp: torch.nn.Sequential | None = None
+        if mlp_hidden:
+            self.mlp = torch.nn.Sequential(
+                torch.nn.Conv2d(n_static, mlp_hidden, 1),
+                torch.nn.GELU(),
+                torch.nn.Conv2d(mlp_hidden, mlp_hidden, 1),
+                torch.nn.GELU(),
+                torch.nn.Conv2d(mlp_hidden, 1, 1),
+            )
+            last = self.mlp[-1]
+            assert isinstance(last, torch.nn.Conv2d)
+            torch.nn.init.zeros_(last.weight)  # start exactly at the linear (v1) model
+            torch.nn.init.zeros_(last.bias)  # type: ignore[arg-type]
+        self.raw_gr: torch.nn.Parameter | None = (
+            torch.nn.Parameter(torch.tensor(float(np.log(np.expm1(0.3))))) if growth else None
+        )
         self.w = torch.nn.Parameter(torch.zeros(n_static))
         self.bias = torch.nn.Parameter(torch.tensor(float(np.log(40.0))))  # ~40 m/h
         self.b_ws = torch.nn.Parameter(torch.tensor(0.05))
@@ -110,6 +146,10 @@ class TorchCA(torch.nn.Module):
     def b_sl(self) -> torch.Tensor:
         return torch.nn.functional.softplus(self.raw_sl)
 
+    @property
+    def b_gr(self) -> torch.Tensor | None:
+        return None if self.raw_gr is None else torch.nn.functional.softplus(self.raw_gr)
+
     def arrival(
         self,
         feats: torch.Tensor,  # (N, F, H, W)
@@ -121,10 +161,19 @@ class TorchCA(torch.nn.Module):
         dt_h: float,
         n_inner: int,
         chunk: int,
+        growth: torch.Tensor | None = None,  # (N, 2) east/north, v2
     ) -> torch.Tensor:
         a = torch.einsum("f,nfhw->nhw", self.w, feats) + self.bias
+        if self.mlp is not None:
+            a = a + self.mlp(feats)[:, 0]
         units = travel_units(res_m)
         g = [a + self.b_sl * (se * e + sn * n) for e, n, _ in units]
+        b_gr = self.b_gr
+        if b_gr is not None and growth is not None:
+            g = [
+                gd + (b_gr * (growth[:, 0] * e + growth[:, 1] * n))[:, None, None]
+                for gd, (e, n, _) in zip(g, units, strict=True)
+            ]
 
         def run(t_arr: torch.Tensor, w_chunk: torch.Tensor, k0: int) -> torch.Tensor:
             for k in range(w_chunk.shape[1]):
@@ -158,7 +207,23 @@ class TorchCA(torch.nn.Module):
             tau_h=float(self.log_tau.detach().exp()),
             dt_h=dt_h,
             n_inner=n_inner,
+            b_growth=float(self.b_gr.detach()) if self.b_gr is not None else 0.0,
+            mlp=self._mlp_dict(),
         )
+
+    def _mlp_dict(self) -> dict[str, Any] | None:
+        if self.mlp is None:
+            return None
+        c1, c2, c3 = (m for m in self.mlp if isinstance(m, torch.nn.Conv2d))
+
+        def w(c: torch.nn.Conv2d) -> list[list[float]]:
+            return c.weight.detach().cpu()[:, :, 0, 0].double().tolist()
+
+        def b(c: torch.nn.Conv2d) -> list[float]:
+            assert c.bias is not None
+            return c.bias.detach().cpu().double().tolist()
+
+        return {"w1": w(c1), "b1": b(c1), "w2": w(c2), "b2": b(c2), "w3": w(c3)[0], "b3": b(c3)[0]}
 
 
 def fit_ca(fd: FitData, name: str, cfg: CATrainConfig | None = None) -> dict[str, Any]:
@@ -187,6 +252,8 @@ def fit_ca(fd: FitData, name: str, cfg: CATrainConfig | None = None) -> dict[str
             b0c, wind_series(inp, n_train * cfg.train_dt_h, cfg.train_dt_h),
             _pool(truth.astype(np.float32), f, "max"),
             (_pool(dom.astype(np.float32), f, "max") > 0) & (b0c < 0.5),
+            np.asarray(st.growth, np.float32),
+            _far_mask(b0c, st.res_m * f),
         ))  # fmt: skip
     if not full:
         raise SystemExit("no training scene has a current fire; nothing to fit")
@@ -206,18 +273,23 @@ def fit_ca(fd: FitData, name: str, cfg: CATrainConfig | None = None) -> dict[str
                             if i != 4 else coarse[j][i] for j in idx])  # fmt: skip
             return torch.from_numpy(np.ascontiguousarray(arr, np.float32)).to(dev)
 
-        return t(0), t(1), t(2), t(3), t(4), t(5), t(6)
+        growth = torch.from_numpy(np.stack([coarse[j][7] for j in idx])).to(dev)
+        return t(0), t(1), t(2), t(3), t(4), t(5), t(6), growth, t(8)
 
-    model = TorchCA(len(STATIC_NAMES)).to(dev)
+    model = TorchCA(
+        len(STATIC_NAMES),
+        mlp_hidden=cfg.mlp_hidden if cfg.rate_model == "mlp" else 0,
+        growth=cfg.use_growth,
+    ).to(dev)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, cfg.iterations)
     history: list[float] = []
     t0 = time.time()
     for it in range(cfg.iterations):
         pick = rng.choice(len(coarse), size=min(cfg.batch_scenes, len(coarse)), replace=False)
-        feats, se, sn, b0, wind, y, m = batch(pick)
+        feats, se, sn, b0, wind, y, m, growth, far = batch(pick)
         t_arr = model.arrival(feats, se, sn, b0, wind, res_c, cfg.train_dt_h, cfg.n_inner,
-                              cfg.chunk_steps)  # fmt: skip
+                              cfg.chunk_steps, growth if cfg.use_growth else None)  # fmt: skip
         # unreached cells count as arriving at the end of the simulated window (same clamp
         # as ca.burn_probability): finite loss, no gradient through an arrival that never was
         logits = (cfg.horizon_h - torch.clamp(t_arr, max=sim_h)) / model.log_tau.exp()
@@ -229,6 +301,14 @@ def fit_ca(fd: FitData, name: str, cfg: CATrainConfig | None = None) -> dict[str
         union = (p + ym - p * ym).sum(dim=(1, 2))
         soft_iou = inter / union.clamp(min=1e-6)
         loss = (1.0 - soft_iou).mean() + cfg.l2 * (model.w**2).sum()
+        if cfg.far_weight > 0:
+            fm = m * far
+            pf, yf = torch.sigmoid(logits) * fm, y * fm
+            far_iou = (pf * yf).sum(dim=(1, 2)) / (pf + yf - pf * yf).sum(dim=(1, 2)).clamp(
+                min=1e-6
+            )
+            has = (yf.sum(dim=(1, 2)) > 0).float()  # scenes with far-front growth only
+            loss = loss + cfg.far_weight * ((1.0 - far_iou) * has).sum() / has.sum().clamp(min=1)
         if not torch.isfinite(loss):
             raise FloatingPointError(f"ours_ca: non-finite loss at iteration {it}")
         opt.zero_grad()
@@ -271,5 +351,6 @@ def fit_ca(fd: FitData, name: str, cfg: CATrainConfig | None = None) -> dict[str
             "b_wind_align": round(params.b_wind_align, 4),
             "b_slope": round(params.b_slope, 4),
             "tau_h": round(params.tau_h, 4),
+            "b_growth": round(params.b_growth, 4),
         },
     )  # fmt: skip

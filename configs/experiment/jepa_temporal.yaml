@@ -1,0 +1,33 @@
+# JEPAConfig, temporal (future-latent) objective (review 2026-11-19 M3/M4; opt-in via
+# scripts/run_experiment.py --jepa-variant temporal). Same encoder/schedule as jepa.yaml; the
+# encoder learns to predict the NEXT-DAY fire-token embeddings from the scene at as_of
+# (forecast weather included), plus the masked objective ("both") so land-cover structure is
+# kept, with a VICReg term against dimensional collapse. Pretraining scenes: fit scenes only,
+# plus an optional extra pool (--jepa-extra-index) refused if it touches val/test fires/areas.
+patch: 8
+crop: 128
+dim: 192
+depth: 6
+heads: 6
+predictor_dim: 96
+predictor_depth: 3
+n_blocks: 4
+block_scale: [0.1, 0.2]
+modality_drop_prob: 0.5
+min_valid_fraction: 0.5
+epochs: 100
+crops_per_epoch: 512
+batch_size: 16
+lr: 0.0005
+weight_decay: 0.05
+warmup_fraction: 0.1
+loss_balance: modality  # each modality counts equally; "token" weights by token count
+ema_start: 0.996
+val_fire_fraction: 0.2
+seed: 0
+device: auto
+objective: both
+temporal_front_fraction: 0.5
+vicreg_weight: 0.05
+horizon_h: 24
+extra_buffer_km: 20

@@ -47,6 +47,7 @@ from wildfire.modeling.spread.features import (
     _band,
     _filled,
     current_fire,
+    growth_vector,
     scene_wind,
 )
 
@@ -94,6 +95,9 @@ class CAStatic:
     b0: np.ndarray  # initial state (current fire)
     valid: np.ndarray  # bool: current-fire layer valid
     res_m: float
+    growth: tuple[float, float] = (0.0, 0.0)
+    """Recent growth direction (east, north) scaled to [0, 1] (features.growth_vector); used
+    only by params with b_growth > 0 (ours_ca v2, 2026-11-19)."""
 
 
 def static_fields(inputs: SceneInputs) -> CAStatic:
@@ -146,7 +150,15 @@ def static_fields(inputs: SceneInputs) -> CAStatic:
     burning, valid = current_fire(inputs)
     if not np.all(np.isfinite(feats)):
         raise ValueError(f"non-finite CA features in {inputs.spec.scene_id}")
-    return CAStatic(feats, se, sn, burning.astype(np.float32), valid, inputs.spec.grid.resolution_m)
+    return CAStatic(
+        feats,
+        se,
+        sn,
+        burning.astype(np.float32),
+        valid,
+        inputs.spec.grid.resolution_m,
+        growth_vector(inputs),
+    )
 
 
 def wind_series(inputs: SceneInputs, horizon_h: float, dt_h: float) -> np.ndarray:
@@ -172,6 +184,24 @@ def wind_series(inputs: SceneInputs, horizon_h: float, dt_h: float) -> np.ndarra
     return np.stack([np.interp(times, hs, us), np.interp(times, hs, vs)], 1).astype(np.float32)
 
 
+def _gelu(x: np.ndarray) -> np.ndarray:
+    from scipy.special import erf
+
+    return 0.5 * x * (1.0 + erf(x / np.sqrt(2.0)))  # exact (erf) GELU, as torch's default
+
+
+def mlp_residual(mlp: dict[str, Any], feats: np.ndarray) -> np.ndarray:
+    """(H, W) log-rate residual of a per-cell MLP F -> h -> h -> 1 over ``feats`` (F, H, W)."""
+    f, h, w = feats.shape
+    x = feats.reshape(f, -1).astype(np.float64)
+    w1, b1 = np.asarray(mlp["w1"]), np.asarray(mlp["b1"])
+    w2, b2 = np.asarray(mlp["w2"]), np.asarray(mlp["b2"])
+    w3, b3 = np.asarray(mlp["w3"]), float(mlp["b3"])
+    z = _gelu(w1 @ x + b1[:, None])
+    z = _gelu(w2 @ z + b2[:, None])
+    return (w3 @ z + b3).reshape(h, w)
+
+
 INF = 1e9  # "not reached" (finite so torch gradients stay finite)
 LOOKAHEAD = 0.5
 """Simulate to (1 + LOOKAHEAD) * H so cells the front reaches just after H get graded
@@ -189,6 +219,11 @@ class CAParams:
     tau_h: float = 2.0
     dt_h: float = 0.2
     n_inner: int = 2
+    b_growth: float = 0.0
+    """v2 (2026-11-19): spread faster along the recent growth direction (CAStatic.growth)."""
+    mlp: dict[str, Any] | None = None
+    """v2: per-cell MLP residual on the log rate (keys w1, b1, w2, b2, w3, b3; GELU). 1x1 by
+    construction, so the rate field does not depend on the grid resolution."""
 
     def __post_init__(self) -> None:
         if len(self.w) != len(self.static_names):
@@ -197,9 +232,10 @@ class CAParams:
             raise ValueError("need 0 < dt_h <= 1, n_inner >= 1, tau_h > 0")
 
     def log_rate(self, feats: np.ndarray) -> np.ndarray:
-        return (np.tensordot(np.asarray(self.w, np.float32), feats, axes=1) + self.bias).astype(
-            np.float32
-        )
+        a = np.tensordot(np.asarray(self.w, np.float32), feats, axes=1) + self.bias
+        if self.mlp is not None:
+            a = a + mlp_residual(self.mlp, feats)
+        return a.astype(np.float32)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -212,6 +248,8 @@ class CAParams:
             "tau_h": self.tau_h,
             "dt_h": self.dt_h,
             "n_inner": self.n_inner,
+            "b_growth": self.b_growth,
+            "mlp": self.mlp,
         }
 
     @classmethod
@@ -226,6 +264,8 @@ class CAParams:
             tau_h=float(d["tau_h"]),
             dt_h=float(d["dt_h"]),
             n_inner=int(d["n_inner"]),
+            b_growth=float(d.get("b_growth", 0.0)),  # absent in v1 runs
+            mlp=d.get("mlp"),
         )
 
 
@@ -254,6 +294,8 @@ def arrival_times(
         travel = []
         for (e, n, length), sl in zip(units, slope_terms, strict=True):
             logit = a + params.b_wind_speed * speed + params.b_wind_align * (u * e + v * n) + sl
+            if params.b_growth:
+                logit = logit + params.b_growth * (st.growth[0] * e + st.growth[1] * n)
             travel.append((length / np.exp(np.minimum(logit, LOGIT_CAP))).astype(np.float32))
         for _ in range(params.n_inner):
             cand = np.full_like(t_arr, INF)

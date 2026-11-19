@@ -1,0 +1,53 @@
+# Ingestion template for 2024 fires (configs/experiment_all_2024.yaml); a copy of
+# experiment_template.yaml with the 2024 GOES-West satellite and LANDFIRE vintage:
+# - GOES-18: GOES-West since 2023-01-04 (GOES-17 retired from that role).
+# - LANDFIRE: newest vintage on LFPS with fuels whose condition year precedes the fire year.
+#   LF2023 (v240): planned 'October 2024 | CONUS (full extent)' (landfire.gov/data/lf2023); no
+#   confirmed public release day, so DECLARED as the end of that month (conservative).
+# 20 km boxes at 60 m keep scenes ~333x333 px; FIRMS labels are 375 m, so 60 m loses little.
+scene:
+  scene_id: template            # overridden per scene by build-dataset
+  fire_id: template
+  as_of: "2021-01-01T00:00:00Z"
+  bbox: [-120.2, 38.7, -120.1, 38.8]
+  crs: auto_utm
+  resolution_m: 60
+  target_horizons_h: [24]
+
+temporal_policy:
+  # Retrospective study: admit pre-fire LANDFIRE vintages released later (flagged).
+  versioned_static_rule: condition_date
+
+layers:
+  - name: optical
+    provider: sentinel2_earthsearch
+    params: {bands: [blue, green, red, nir, swir16, swir22], selection: latest_clear,
+             min_clear_fraction: 0.4, lookback_days: 20, max_candidates: 4}
+  - name: elevation
+    provider: copernicus_dem_earthsearch
+    required: true
+  - name: goes_fire
+    provider: goes_fdc
+    params: {satellite: goes18, lookback_hours: 3, max_scans: 36}
+  - name: weather
+    provider: hrrr_aws
+    params: {variables: [UGRD, VGRD, TMP, RH, GUST, SOILW_0CM], lead_hours_step: 6, assumed_latency_hours: 2.0}
+  - name: canopy
+    provider: landfire_lfps
+    params:
+      version: LF2023
+      release_date: "2024-10-31T23:59:59Z"
+      layers: {fbfm40: FBFM40, canopy_cover: CC, canopy_height: CH, canopy_base_height: CBH, canopy_bulk_density: CBD}
+  - name: weather_daily
+    provider: gridmet
+    params: {variables: [fm100, fm1000, vs, th, tmmx, rmin, erc], days: 2}
+  - name: fire_history
+    provider: nifc_fire_history
+  - name: active_fire
+    provider: firms
+    required: true
+    params: {mode: api, source: VIIRS_SNPP_SP, lookback_hours: 24, assumed_latency_hours: 3}
+
+derived:
+  - kind: slope_aspect
+    source: elevation

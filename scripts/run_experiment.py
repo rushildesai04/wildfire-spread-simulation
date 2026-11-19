@@ -5,18 +5,36 @@
 Steps
   merge     ca_part* datasets (scripts/hpc/make_parts.py) and/or ca_20XX datasets
             (configs/experiment_ca_20XX.yaml) -> data/datasets/ca_all/index.jsonl
-  split     held-out FIRE (30 % of fires, seed 0) and held-out YEAR (train 2020 -> test 2021);
-            both with a 20 km spatial buffer removing training scenes near any test scene
+  split     held-out FIRE (30 % of fires, seed 0), held-out YEAR (test YEAR_TEST = 2023-2024,
+            train on the earlier years: a forward-in-time test) and
+            held-out REGION (test: NWCC, i.e. OR/WA); all with a 20 km spatial buffer removing
+            training scenes near any test scene
   predict   persistence, persistence_buf480m, pyretechnics on ALL scenes (pyretechnics also
             feeds the hybrid); elmfire and farsite on the TEST scenes of both splits
   features  frozen Prithvi-EO tokens for every scene
-  train     per split: pixel_logistic, unet, unet_optical, unet_prithvi, hybrid
+  train     per split: pixel_logistic, unet, unet_optical, unet_prithvi, hybrid, fusion,
+            fusion_optical
   spread    per split: fit buffer_tuned, wind_buffer, front_logistic(_phys) on train fires,
             predict the test scenes
+  jepa      per split and seed: pretrain our multimodal JEPA on the fit scenes, extract
+            features for every scene, train unet_jepa (tensor_optical + JEPA PCA; controls:
+            unet_optical, unet_prithvi). evaluate/report include the unet_jepa runs that exist
   evaluate  every model on the TEST scenes of each split (shared evaluation domain)
+  ablate    fusion models with one modality hidden at inference (every seed), evaluated
+            against the full model -> docs/ABLATIONS.md. CPU only.
   report    fire-bootstrap CIs, paired differences, regime breakdowns -> docs/RESULTS.md
 
+Opt-in steps (never part of ``all``; docs/EXPLORE_2026-11.md):
+  calibrate validation-tuned decision threshold of every learned run (threshold.json)
+  ensemble  per learned family with >= 2 seeds: mean of the seeds' test predictions
+            (<model>_ens-<split>) and its calibrated variant (<model>_ens_cal-<split>)
+``--variants cal ens`` makes evaluate also score the calibrated runs (<model>_cal[_sK]-<split>)
+and the ensembles; ``--with-models unet_traj front_logistic_traj ...`` adds opt-in models
+(OPTIONAL_LEARNED / OPTIONAL_SPREAD); ``--splits fire year`` restricts every step to splits.
+
 Every step skips work already done, so the script can be re-run after an interruption.
+``--seeds 0 1 2 3 4`` trains, evaluates and reports every learned model over several seeds
+(seed 0 reuses the existing runs).
 """
 
 from __future__ import annotations
@@ -24,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -31,7 +50,16 @@ REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "data"
 CFG = REPO / "configs"
 INDEX = DATA / "datasets" / "ca_all" / "index.jsonl"
-SPLITS = {"fire": DATA / "splits" / "fire.json", "year": DATA / "splits" / "year.json"}
+SPLITS = {
+    "fire": DATA / "splits" / "fire.json",
+    "year": DATA / "splits" / "year.json",
+    "region": DATA / "splits" / "region.json",
+}
+YEAR_TEST = ["2023", "2024"]
+"""held-out year: test on the 2023-2024 fires, train on 2020-2022 (the 70-fire run, archived,
+used train 2020 / test 2021)."""
+REGION_TEST = ["NWCC"]
+"""held-out region: train on every other GACC, test on the Northwest (OR/WA) fires."""
 HORIZON = 24
 LEARNED = {
     # name: (train config, tensor spec)
@@ -40,6 +68,20 @@ LEARNED = {
     "unet_optical": ("train_unet", "tensor_optical"),
     "unet_prithvi": ("train_unet_prithvi", "tensor_engineered"),
     "hybrid": ("train_hybrid", "tensor_engineered"),
+    # OURS: per-modality fusion (networks.FusionNet); controls: unet, unet_optical
+    "fusion": ("train_fusion", "tensor_engineered"),
+    "fusion_optical": ("train_fusion", "tensor_optical"),
+}
+OPTIONAL_LEARNED = {
+    # opt-in (--with-models): fire trajectory inputs (fire_progression layer)
+    "unet_traj": ("train_unet_traj", "tensor_engineered_traj"),
+    "fusion_traj": ("train_fusion_traj", "tensor_engineered_traj"),
+    # opt-in (--with-models), review 2026-11-19: spread-aligned training (M1) and additive /
+    # gated fusion (M2). Each differs from its control (unet / fusion) in those fields only.
+    "unet_spread": ("train_unet_spread", "tensor_engineered"),
+    "fusion_spread": ("train_fusion_spread", "tensor_engineered"),
+    "fusion_gated": ("train_fusion_gated", "tensor_engineered"),
+    "fusion_gated_spread": ("train_fusion_gated_spread", "tensor_engineered"),
 }
 BASELINES = ["persistence", "persistence_buf480m"]
 SPREAD = {
@@ -52,6 +94,14 @@ SPREAD = {
     # WILDFIRE_CA_DEVICE (default: mps/cuda when available; cpu is bitwise reproducible)
     "ours_ca": ["--kind", "ca"],
 }
+OPTIONAL_SPREAD = {
+    # opt-in (--with-models): front_logistic plus fire-trajectory features
+    "front_logistic_traj": ["--kind", "logistic", "--features", "traj"],
+    # opt-in, review 2026-11-19: ours_ca v2 (MLP rate field, growth drift, far-front loss)
+    "ours_ca_v2": ["--kind", "ca", "--ca-config", str(CFG / "experiment" / "ca_v2.yaml")],
+}
+VARIANTS: list[str] = []
+"""--variants: 'cal' (validation-tuned thresholds), 'ens' (seed ensembles) in evaluate."""
 
 
 def _ca_device() -> str:
@@ -139,9 +189,21 @@ def step_split() -> None:
             "--strategy",
             "held_out_year",
             "--test-groups",
-            "2021",
+            *YEAR_TEST,
             "--out",
             str(SPLITS["year"]),
+        ]
+    )
+    _eval_cli(
+        [
+            "split",
+            *common,
+            "--strategy",
+            "held_out_region",
+            "--test-groups",
+            *REGION_TEST,
+            "--out",
+            str(SPLITS["region"]),
         ]
     )
 
@@ -192,9 +254,42 @@ def _run_dir(split: str, name: str) -> Path:
     return DATA / "runs" / split / name
 
 
+TRAIN_OVERRIDES: dict[str, object] = {}
+"""TrainConfig fields set on every learned run (``--train-overrides FILE.yaml``), e.g.
+configs/experiment/train_overrides_scale.yaml (more patches per epoch, D4 augmentation)."""
+
+SEEDS: list[int] = [0]
+"""Training seeds (``--seeds``). Seed 0 is ``<name>``, seed k > 0 is ``<name>_s<k>``; the
+report averages each scene's metrics over a model's seeds before the fire bootstrap. The
+seed sets weight init, patch sampling and which training fires are held out for validation."""
+
+
+def _learned_runs() -> dict[str, tuple[str, str, int]]:
+    """run name -> (train config, tensor spec, seed) for every LEARNED model and seed."""
+    return {
+        (name if seed == 0 else f"{name}_s{seed}"): (cfg, spec, seed)
+        for name, (cfg, spec) in LEARNED.items()
+        for seed in SEEDS
+    }
+
+
+def _train_config(cfg: str, seed: int) -> Path:
+    """The experiment TrainConfig, with ``seed`` (unless 0) and TRAIN_OVERRIDES applied."""
+    import yaml
+
+    path = CFG / "experiment" / f"{cfg}.yaml"
+    if seed == 0 and not TRAIN_OVERRIDES:
+        return path
+    d = {**yaml.safe_load(path.read_text()), **TRAIN_OVERRIDES}
+    d["seed"] = seed
+    out = DATA / "logs" / f"{cfg}_s{seed}{'_ovr' if TRAIN_OVERRIDES else ''}.yaml"
+    out.write_text(yaml.safe_dump(d, sort_keys=False))
+    return out
+
+
 def step_train() -> None:
     for split, split_path in SPLITS.items():
-        for name, (cfg, spec) in LEARNED.items():
+        for name, (cfg, spec, seed) in _learned_runs().items():
             run = _run_dir(split, name)
             if (run / "run.json").exists():
                 log.info("train %s/%s: already done", split, name)
@@ -210,7 +305,7 @@ def step_train() -> None:
                     "--tensor-spec",
                     str(CFG / "experiment" / f"{spec}.yaml"),
                     "--config",
-                    str(CFG / "experiment" / f"{cfg}.yaml"),
+                    str(_train_config(cfg, seed)),
                     "--out",
                     str(run),
                 ]
@@ -234,7 +329,7 @@ def step_spread() -> None:
                         "--split",
                         str(split_path),
                         *fit_args,
-                        *(["--device", _ca_device()] if name == "ours_ca" else []),
+                        *(["--device", _ca_device()] if name.startswith("ours_ca") else []),
                         "--name",
                         f"{name}-{split}",
                         "--horizon-h",
@@ -262,22 +357,326 @@ def step_spread() -> None:
             )
 
 
+JEPA_LEARNED = {"unet_jepa": "train_unet_jepa", "fusion_jepa": "train_fusion_jepa"}
+"""Downstream models on JEPA features (trained by step jepa; tensor_optical + JEPA PCA)."""
+
+
+JEPA_VARIANT: list[str] = [""]
+"""--jepa-variant temporal -> "_temporal": configs/experiment/jepa_temporal.yaml, run dirs
+jepa_temporal*, features <split>_temporal*, downstream unet_jepa_temporal / fusion_jepa_temporal
+(review 2026-11-19). Never overwrites the default JEPA's outputs."""
+JEPA_EXTRA_INDEX: list[Path | None] = [None]
+"""--jepa-extra-index: extra pretraining-only pool (jepa.pretrain extra_index)."""
+
+
+def _jepa_runs(variants: tuple[str, ...] = ("", "_temporal")) -> list[str]:
+    """Run names of the JEPA_LEARNED models for every seed and JEPA variant. Evaluation lists
+    every variant (runs that do not exist are filtered out by the callers), so evaluating the
+    temporal variant never drops the default unet_jepa / fusion_jepa from the tables."""
+    return [
+        n + v if seed == 0 else f"{n}{v}_s{seed}"
+        for v in variants
+        for n in JEPA_LEARNED
+        for seed in SEEDS
+    ]
+
+
+def step_jepa() -> None:
+    """Per split and seed: pretrain JEPA (same seed, hence the same validation fires as the
+    downstream run, which the leakage check requires), extract features, train every
+    JEPA_LEARNED model (unet_jepa, fusion_jepa)."""
+    import yaml
+
+    from wildfire.core.dataset import read_index
+
+    templates = {
+        name: yaml.safe_load((CFG / "experiment" / f"{cfg}.yaml").read_text())
+        for name, cfg in JEPA_LEARNED.items()
+    }
+    v = JEPA_VARIANT[0]
+    jepa_cfg = yaml.safe_load((CFG / "experiment" / f"jepa{v}.yaml").read_text())
+    n = len(read_index(INDEX))
+    for split, split_path in SPLITS.items():
+        for seed in SEEDS:
+            suffix = "" if seed == 0 else f"_s{seed}"
+            run = _run_dir(split, "jepa" + v + suffix)
+            if not (run / "run.json").exists():
+                log.info("pretrain-jepa %s seed %d", split, seed)
+                jcfg = DATA / "logs" / f"jepa{v}_{split}{suffix}.yaml"
+                jcfg.write_text(yaml.safe_dump({**jepa_cfg, "seed": seed}, sort_keys=False))
+                _model_cli(
+                    [
+                        "pretrain-jepa",
+                        "--index",
+                        str(INDEX),
+                        "--split",
+                        str(split_path),
+                        "--tensor-spec",
+                        str(CFG / "experiment" / "tensor_optical.yaml"),
+                        "--config",
+                        str(jcfg),
+                        "--out",
+                        str(run),
+                        *(
+                            ["--extra-index", str(JEPA_EXTRA_INDEX[0])]
+                            if JEPA_EXTRA_INDEX[0] is not None
+                            else []
+                        ),
+                    ]
+                )
+            feats_name = split + v + suffix
+            feats = DATA / "features" / "jepa" / feats_name
+            if len(list(feats.glob("*.npz"))) < n:
+                _model_cli(
+                    [
+                        "jepa-features",
+                        "--run",
+                        str(run),
+                        "--index",
+                        str(INDEX),
+                        "--name",
+                        feats_name,
+                    ]
+                )
+            for model, template in templates.items():
+                model = model + v
+                out = _run_dir(split, model + suffix)
+                if (out / "run.json").exists():
+                    log.info("train %s/%s%s: already done", split, model, suffix)
+                    continue
+                train_cfg = {**template, **TRAIN_OVERRIDES, "seed": seed}
+                train_cfg["extra_features"] = [
+                    {**f, "jepa_features": f["jepa_features"].format(split=feats_name)}
+                    for f in template["extra_features"]
+                ]
+                cfg = DATA / "logs" / f"train_{model}_{split}{suffix}.yaml"
+                cfg.write_text(yaml.safe_dump(train_cfg, sort_keys=False))
+                _model_cli(
+                    [
+                        "train",
+                        "--index",
+                        str(INDEX),
+                        "--split",
+                        str(split_path),
+                        "--tensor-spec",
+                        str(CFG / "experiment" / "tensor_optical.yaml"),
+                        "--config",
+                        str(cfg),
+                        "--out",
+                        str(out),
+                    ]
+                )
+
+
+def _eval_learned(split: str) -> list[str]:
+    """Learned runs to evaluate: LEARNED x seeds, plus unet_jepa runs if step jepa made them."""
+    jepa = [n for n in _jepa_runs() if (_run_dir(split, n) / "run.json").exists()]
+    return [*_learned_runs(), *jepa]
+
+
 def _model_names(split: str) -> list[str]:
     return (
-        BASELINES + PHYSICS + [f"{n}-{split}" for n in LEARNED] + [f"{n}-{split}" for n in SPREAD]
+        BASELINES
+        + PHYSICS
+        + [f"{n}-{split}" for n in _eval_learned(split)]
+        + [f"{n}-{split}" for n in SPREAD]
     )
 
 
-def step_evaluate() -> None:
+def _predict_learned(split: str, test: list[str]) -> None:
     import yaml
+
+    for name in _eval_learned(split):
+        cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
+        cfg.write_text(
+            yaml.safe_dump(
+                {
+                    "run_dir": str(_run_dir(split, name)),
+                    "name": f"{name}-{split}",
+                    "feature_root": str(DATA),
+                }
+            )
+        )
+        _model_cli(
+            [
+                "predict-index",
+                "--index",
+                str(INDEX),
+                "--horizon-h",
+                str(HORIZON),
+                "--model",
+                "learned",
+                "--model-config",
+                str(cfg),
+                "--scenes",
+                *test,
+            ]
+        )
+
+
+_RUN_SEED = re.compile(r"^(?P<base>.+?)(?P<seed>_s\d+)?$")
+
+
+def _cal_name(run: str, split: str) -> str:
+    """'unet_s3' -> 'unet_cal_s3-fire' (seed suffix last, so the report averages seeds)."""
+    m = _RUN_SEED.match(run)
+    assert m is not None
+    return f"{m['base']}_cal{m['seed'] or ''}-{split}"
+
+
+def _families(split: str) -> dict[str, list[str]]:
+    """learned family -> its run names (seeds) that exist for this split."""
+    fams: dict[str, list[str]] = {}
+    for run in _eval_learned(split):
+        m = _RUN_SEED.match(run)
+        assert m is not None
+        fams.setdefault(m["base"], []).append(run)
+    return fams
+
+
+def _stored(scene_id: str, model_name: str) -> Path:
+    return DATA / "predictions" / scene_id / f"{model_name}__{HORIZON:g}h.json"
+
+
+def _derive_calibrated(split: str, test: list[str]) -> list[str]:
+    """Calibrated variant of every learned run from its stored test predictions (same values,
+    the run's validation-tuned threshold); returns the model names."""
+    from wildfire.core.io import load_prediction, save_prediction
+    from wildfire.modeling.learned.model import LearnedSceneModel
+
+    names = []
+    for run in _eval_learned(split):
+        name = _cal_name(run, split)
+        names.append(name)
+        src = f"{run}-{split}"
+        todo = [s for s in test if not _stored(s, name).exists() and _stored(s, src).exists()]
+        if not todo:
+            continue
+        model = LearnedSceneModel(run_dir=_run_dir(split, run), name=name, calibrated=True)
+        for sid in todo:
+            save_prediction(
+                model.from_stored(load_prediction(_stored(sid, src))), DATA / "predictions" / sid
+            )
+        log.info("calibrated variant %s: %d prediction(s)", name, len(todo))
+    return names
+
+
+def _derive_ensembles(split: str, test: list[str]) -> list[str]:
+    """<family>_ens-<split> and <family>_ens_cal-<split> from the members' stored test
+    predictions, for every family with >= 2 seeds; returns the model names."""
+    from wildfire.core.io import load_prediction, save_prediction
+    from wildfire.modeling.learned.ensemble import LearnedEnsemble
+
+    names = []
+    for fam, runs in _families(split).items():
+        if len(runs) < 2:
+            continue
+        dirs = tuple(_run_dir(split, r) for r in runs)
+        for suffix, calibrated in (("_ens", False), ("_ens_cal", True)):
+            name = f"{fam}{suffix}-{split}"
+            names.append(name)
+            todo = [
+                s
+                for s in test
+                if not _stored(s, name).exists()
+                and all(_stored(s, f"{r}-{split}").exists() for r in runs)
+            ]
+            if not todo:
+                continue
+            ens = LearnedEnsemble(run_dirs=dirs, name=name, calibrated=calibrated)
+            for sid in todo:
+                preds = [load_prediction(_stored(sid, f"{r}-{split}")) for r in runs]
+                save_prediction(ens.combine(preds), DATA / "predictions" / sid)
+            log.info(
+                "ensemble %s (%d members, threshold %s): %d prediction(s)",
+                name,
+                len(runs),
+                ens.decision_threshold,
+                len(todo),
+            )
+    return names
+
+
+def step_calibrate() -> None:
+    for split in SPLITS:
+        runs = [str(_run_dir(split, n)) for n in _eval_learned(split)]
+        _model_cli(["calibrate", "--index", str(INDEX), "--run", *runs])
+
+
+def step_ensemble() -> None:
+    for split, split_path in SPLITS.items():
+        test = json.loads(split_path.read_text())["test"]
+        _predict_learned(split, test)
+        _derive_ensembles(split, test)
+
+
+def step_evaluate() -> None:
+    for split, split_path in SPLITS.items():
+        test = json.loads(split_path.read_text())["test"]
+        _predict_learned(split, test)
+        extra: list[str] = []
+        if "cal" in VARIANTS:
+            extra += _derive_calibrated(split, test)
+        if "ens" in VARIANTS:
+            extra += _derive_ensembles(split, test)
+        exp = DATA / "evaluations" / f"exp_{split}"
+        (exp / "records.jsonl").unlink(missing_ok=True)
+        _eval_cli(
+            [
+                "evaluate-split",
+                "--index",
+                str(INDEX),
+                "--split",
+                str(split_path),
+                "--models",
+                *_model_names(split),
+                *extra,
+                "--horizon-h",
+                str(HORIZON),
+                "--experiment-id",
+                f"exp_{split}",
+                "--require-current-fire",
+            ]
+        )
+
+
+ABLATE = ["fusion", "fusion_optical", "fusion_jepa"]
+ABLATE_WEATHER: list[bool] = [False]
+"""--ablate-weather: also hide the FiLM weather conditioning (review F3)."""
+"""Fusion models whose modalities are hidden one at a time at inference (step ablate)."""
+
+
+def _ablation_runs(split: str) -> dict[str, tuple[Path, str]]:
+    """model name -> (run dir, modality to hide), for every ABLATE model, seed and modality."""
+    out: dict[str, tuple[Path, str]] = {}
+    for base in ABLATE:
+        for seed in SEEDS:
+            suffix = "" if seed == 0 else f"_s{seed}"
+            run = _run_dir(split, base + suffix)
+            if not (run / "run.json").exists():
+                log.warning("ablate: %s/%s not trained, skipped", split, base + suffix)
+                continue
+            layout = json.loads((run / "run.json").read_text())["modality_layout"]
+            names = list(layout["names"])
+            if ABLATE_WEATHER[0] and layout.get("weather"):
+                names.append("weather")
+            for m in names:
+                out[f"{base}_drop_{m}{suffix}-{split}"] = (run, m)
+    return out
+
+
+def step_ablate() -> None:
+    import yaml
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import REF, write_ablations
 
     for split, split_path in SPLITS.items():
         test = json.loads(split_path.read_text())["test"]
-        for name in LEARNED:
-            cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
-            cfg.write_text(
-                yaml.safe_dump({"run_dir": str(_run_dir(split, name)), "name": f"{name}-{split}"})
-            )
+        runs = _ablation_runs(split)
+        for name, (run, modality) in runs.items():
+            cfg = DATA / "logs" / f"ablate_{name}.yaml"
+            cfg.write_text(yaml.safe_dump({"run_dir": str(run), "name": name, "drop": [modality]}))
             _model_cli(
                 [
                     "predict-index",
@@ -293,7 +692,8 @@ def step_evaluate() -> None:
                     *test,
                 ]
             )
-        exp = DATA / "evaluations" / f"exp_{split}"
+        full = [f"{n}-{split}" for n in _eval_learned(split) if re.sub(r"_s\d+$", "", n) in ABLATE]
+        exp = DATA / "evaluations" / f"exp_ablate_{split}"
         (exp / "records.jsonl").unlink(missing_ok=True)
         _eval_cli(
             [
@@ -303,21 +703,24 @@ def step_evaluate() -> None:
                 "--split",
                 str(split_path),
                 "--models",
-                *_model_names(split),
+                REF,
+                *full,
+                *runs,
                 "--horizon-h",
                 str(HORIZON),
                 "--experiment-id",
-                f"exp_{split}",
+                f"exp_ablate_{split}",
                 "--require-current-fire",
             ]
         )
+    write_ablations(DATA, SPLITS, ABLATE, REPO / "docs" / "ABLATIONS.md")
 
 
 def step_report() -> None:
     sys.path.insert(0, str(REPO / "scripts"))
     from make_results import write_results
 
-    write_results(DATA, INDEX, SPLITS, LEARNED, REPO / "docs" / "RESULTS.md")
+    write_results(DATA, INDEX, SPLITS, LEARNED, REPO / "docs" / "RESULTS.md", configs=CFG)
 
 
 STEPS = {
@@ -327,22 +730,98 @@ STEPS = {
     "features": step_features,
     "train": step_train,
     "spread": step_spread,
+    "jepa": step_jepa,
     "evaluate": step_evaluate,
+    "ablate": step_ablate,
     "report": step_report,
 }
+OPT_IN_STEPS = {"calibrate": step_calibrate, "ensemble": step_ensemble}
+"""Steps run only when named (never part of ``all``)."""
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--steps", nargs="+", default=["all"], choices=["all", *STEPS])
+    ap.add_argument("--steps", nargs="+", default=["all"], choices=["all", *STEPS, *OPT_IN_STEPS])
+    ap.add_argument(
+        "--splits", nargs="+", choices=list(SPLITS), help="restrict to these splits (default: all)"
+    )
+    ap.add_argument(
+        "--variants",
+        nargs="+",
+        default=[],
+        choices=["cal", "ens"],
+        help="evaluate also scores calibrated learned runs (cal) and seed ensembles (ens)",
+    )
+    ap.add_argument(
+        "--with-models",
+        nargs="+",
+        default=[],
+        choices=[*OPTIONAL_LEARNED, *OPTIONAL_SPREAD],
+        help="opt-in models added to train / spread / evaluate",
+    )
+    ap.add_argument(
+        "--jepa-variant",
+        choices=["default", "temporal"],
+        default="default",
+        help="step jepa: temporal = future-latent objective (experiment/jepa_temporal.yaml)",
+    )
+    ap.add_argument(
+        "--jepa-extra-index",
+        type=Path,
+        default=None,
+        help="step jepa: extra pretraining-only pool (refused if near val/test fires)",
+    )
+    ap.add_argument(
+        "--ablate-weather",
+        action="store_true",
+        help="ablate: also hide the weather FiLM conditioning of fusion models",
+    )
+    ap.add_argument(
+        "--seeds",
+        nargs="+",
+        type=int,
+        default=[0],
+        help="training seeds for train/evaluate/report (seed 0 = the original runs)",
+    )
+    ap.add_argument(
+        "--train-overrides",
+        type=Path,
+        default=None,
+        help="YAML mapping of TrainConfig fields applied to every learned run (train, jepa)",
+    )
     args = ap.parse_args()
+    SEEDS[:] = sorted(set(args.seeds))
+    if args.splits:
+        for k in [k for k in SPLITS if k not in args.splits]:
+            del SPLITS[k]
+    VARIANTS[:] = args.variants
+    ABLATE_WEATHER[0] = args.ablate_weather
+    JEPA_VARIANT[0] = "" if args.jepa_variant == "default" else f"_{args.jepa_variant}"
+    JEPA_EXTRA_INDEX[0] = args.jepa_extra_index
+    if JEPA_VARIANT[0] and f"fusion_jepa{JEPA_VARIANT[0]}" not in ABLATE:
+        ABLATE.append(f"fusion_jepa{JEPA_VARIANT[0]}")
+    for m in args.with_models:
+        if m in OPTIONAL_LEARNED:
+            LEARNED[m] = OPTIONAL_LEARNED[m]
+            if OPTIONAL_LEARNED[m][0].startswith("train_fusion") and m not in ABLATE:
+                ABLATE.append(m)
+        else:
+            SPREAD[m] = OPTIONAL_SPREAD[m]
+    if args.train_overrides is not None:
+        import yaml
+
+        ovr = yaml.safe_load(args.train_overrides.read_text()) or {}
+        if not isinstance(ovr, dict) or "seed" in ovr:
+            raise SystemExit("--train-overrides: a mapping of TrainConfig fields (not seed)")
+        TRAIN_OVERRIDES.update(ovr)
     from wildfire.logging_setup import configure_logging
 
     configure_logging(False)
     (DATA / "logs").mkdir(parents=True, exist_ok=True)
+    steps = {**STEPS, **OPT_IN_STEPS}
     for name in STEPS if "all" in args.steps else args.steps:
         log.info("=== step %s ===", name)
-        STEPS[name]()
+        steps[name]()
     return 0
 
 

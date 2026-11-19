@@ -114,3 +114,109 @@ def test_bootstrap_resamples_fires_and_pairs_models() -> None:
     b = rows["better"]
     assert b["diff"] == pytest.approx(0.115) and b["diff_ci_low"] > 0 and b["p_diff_gt_0"] == 1.0
     assert b["ci_low"] <= b["mean"] <= b["ci_high"]
+
+
+def test_results_average_seeds_per_scene() -> None:
+    import sys
+
+    from tests.conftest import REPO
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import average_seeds
+
+    def r(model: str, scene: str, iou: float | None) -> EvaluationRecord:
+        base = _rec(model, iou, 1.0, [(2, 1.0, 1.0)])
+        return base.model_copy(update={"scene_id": scene})
+
+    recs = [
+        r("unet-fire", "a", 0.2),
+        r("unet_s1-fire", "a", 0.4),
+        r("unet_s2-fire", "a", None),  # undefined for one seed: mean of the others
+        r("unet-fire", "b", 0.1),
+        r("unet_s1-fire", "b", 0.3),
+        r("unet_s2-fire", "b", 0.2),
+        r("front_logistic_phys-fire", "a", 0.5),  # no seed suffix: passed through
+        r("persistence_buf480m", "a", 0.0),
+    ]
+    out, seeded = average_seeds(recs)
+    got = {(x.model_name, x.scene_id): x for x in out}
+    assert set(got) == {
+        ("unet-fire", "a"),
+        ("unet-fire", "b"),
+        ("front_logistic_phys-fire", "a"),
+        ("persistence_buf480m", "a"),
+    }
+    assert got[("unet-fire", "a")].metrics["iou"] == pytest.approx(0.3)
+    assert got[("unet-fire", "b")].metrics["iou"] == pytest.approx(0.2)
+    assert got[("unet-fire", "a")].reliability == [(6, 3.0, 3.0)]  # bins pooled over seeds
+    assert set(seeded) == {"unet-fire"} and sorted(seeded["unet-fire"]) == [0, 1, 2]
+    with pytest.raises(ValueError, match="different scenes"):
+        average_seeds([*recs, r("unet_s1-fire", "c", 0.1)])
+
+
+def _fire_recs(diffs: list[float]) -> list[EvaluationRecord]:
+    """One 'base' (0.2) and one 'model' (0.2 + diff) record per fire."""
+    out = []
+    for i, d in enumerate(diffs):
+        for model, v in (("base", 0.2), ("model", 0.2 + d)):
+            base = _rec(model, v, 1.0, [(1, 0.5, 0.5)])
+            out.append(base.model_copy(update={"fire_id": f"f{i}", "scene_id": f"s{i}"}))
+    return out
+
+
+def test_permutation_test_is_exact_for_few_fires() -> None:
+    from wildfire.evaluation.reports import paired_permutation_test
+
+    # All 4 differences positive: only the all-+ and all-- sign patterns are as extreme.
+    t = paired_permutation_test(_fire_recs([0.1, 0.2, 0.1, 0.3]), "iou", "model", "base")
+    assert t is not None and t["exact"] and t["n_fires"] == 4
+    assert t["p"] == pytest.approx(2 / 16) and t["diff"] == pytest.approx(0.175)
+    # Symmetric differences: observed mean 0, every pattern is at least as extreme.
+    t0 = paired_permutation_test(_fire_recs([0.1, -0.1]), "iou", "model", "base")
+    assert t0 is not None and t0["p"] == pytest.approx(1.0)
+    assert paired_permutation_test(_fire_recs([0.1]), "iou", "model", "missing") is None
+
+
+def test_permutation_test_monte_carlo_for_many_fires() -> None:
+    from wildfire.evaluation.reports import paired_permutation_test
+
+    t = paired_permutation_test(_fire_recs([0.05] * 20), "iou", "model", "base", n_perm=2000)
+    assert t is not None and not t["exact"]
+    assert t["p"] < 0.01 and t["p"] >= 1 / 2001  # never exactly 0
+
+
+def test_holm_adjust_matches_hand_computation() -> None:
+    from wildfire.evaluation.reports import holm_adjust
+
+    # sorted 0.01, 0.02, 0.04, 0.5 -> 4*0.01, 3*0.02, max(.06, 2*.04), max(.08, .5)
+    assert holm_adjust([0.04, 0.01, 0.5, 0.02]) == pytest.approx([0.08, 0.04, 0.5, 0.06])
+    assert holm_adjust([0.9, 0.8]) == pytest.approx([1.0, 1.0])
+    assert holm_adjust([]) == []
+
+
+def test_results_rq_family_marks_missing_models() -> None:
+    import sys
+
+    from tests.conftest import REPO
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import rq_tests
+
+    recs = []
+    for i, d in enumerate([0.1, 0.2, 0.1, 0.3]):
+        for model, v in (("unet-fire", 0.2), ("unet_prithvi-fire", 0.2 + d)):
+            base = _rec(model, v, 1.0, [(1, 0.5, 0.5)])
+            recs.append(
+                base.model_copy(
+                    update={
+                        "fire_id": f"f{i}",
+                        "scene_id": f"s{i}",
+                        "metrics": {**base.metrics, "new_iou": v},
+                    }
+                )
+            )
+    rows = rq_tests(recs, "fire")
+    tested = [r for r in rows if "p_holm" in r]
+    assert len(tested) == 1 and tested[0]["label"] == "U-Net+Prithvi vs U-Net"
+    assert tested[0]["p_holm"] == pytest.approx(2 / 16)  # family of one: Holm p = p
+    assert len(rows) > 1  # the other comparisons are listed as n/a, not dropped

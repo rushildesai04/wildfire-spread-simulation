@@ -1,11 +1,15 @@
 """Extra input channels for learned models, beyond the scene's own layers.
 
-Two kinds, both derived from information available at as_of:
+Three kinds, all derived from information available at as_of:
 
 * ``prithvi_pca``: frozen Prithvi-EO tokens of the scene's optical layer (cached per scene
   under ``<data>/features/prithvi_v1/``), projected onto principal components fitted on the
   FIT scenes only, whitened, and bilinearly upsampled to the scene grid; plus one validity
   channel (token had >= 50 % valid optical pixels).
+* ``jepa_pca``: the same PCA path for per-patch features of our multimodal JEPA encoder
+  (``learned/jepa.py``), written by ``jepa-features`` under ``<data>/features/jepa/<name>/``.
+  The encoder is pretrained per split; training refuses features whose encoder saw any of
+  its validation or test scenes (``source.json``).
 * ``prediction``: a stored ``SpatialPrediction`` for the same scene and horizon (e.g. a
   physics simulator's arrival-within-horizon map). This is the inference-time hybrid: the
   learned model sees the physics forecast as an input channel. Physics predictions are
@@ -22,7 +26,7 @@ from typing import Literal
 
 import numpy as np
 import torch
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from wildfire.core.io import load_prediction
 from wildfire.core.scene import SceneInputs
@@ -30,20 +34,43 @@ from wildfire.core.scene import SceneInputs
 log = logging.getLogger(__name__)
 
 PRITHVI_DIR = "prithvi_v1"
+JEPA_DIR = "jepa"
 
 
 class FeatureSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Literal["prithvi_pca", "prediction"]
+    kind: Literal["prithvi_pca", "jepa_pca", "prediction"]
     n_components: int = Field(default=16, ge=1, le=256)
     optical_layer: str = "optical"
     model_name: str | None = None
     """For kind=prediction: the stored prediction's model_name (e.g. 'pyretechnics')."""
+    jepa_features: str | None = None
+    """For kind=jepa_pca: the feature directory name under <data>/features/jepa/."""
+
+    @model_validator(mode="after")
+    def _required_fields(self) -> FeatureSpec:
+        if self.kind == "jepa_pca" and not self.jepa_features:
+            raise ValueError("kind jepa_pca needs jepa_features")
+        if self.kind == "prediction" and not self.model_name:
+            raise ValueError("kind prediction needs model_name")
+        return self
 
 
 def tokens_path(root: Path, scene_id: str) -> Path:
     return root / "features" / PRITHVI_DIR / f"{scene_id}.npz"
+
+
+def jepa_dir(root: Path, name: str) -> Path:
+    return root / "features" / JEPA_DIR / name
+
+
+def feature_tokens_path(root: Path, spec: FeatureSpec, scene_id: str) -> Path:
+    """Token file of a PCA feature (prithvi_pca or jepa_pca) for one scene."""
+    if spec.kind == "jepa_pca":
+        assert spec.jepa_features is not None
+        return jepa_dir(root, spec.jepa_features) / f"{scene_id}.npz"
+    return tokens_path(root, scene_id)
 
 
 def compute_tokens(
@@ -72,8 +99,10 @@ def compute_tokens(
 
 @dataclass
 class PrithviPCA:
-    mean: np.ndarray  # (768,)
-    components: np.ndarray  # (K, 768)
+    """PCA of per-patch tokens (Prithvi: 768-d, 16 cells; JEPA: ``dim``-d, ``patch`` cells)."""
+
+    mean: np.ndarray  # (D,)
+    components: np.ndarray  # (K, D)
     scale: np.ndarray  # (K,) sqrt eigenvalues
     fitted_on: tuple[str, ...]
 
@@ -100,16 +129,20 @@ class PrithviPCA:
         """(K+1, H, W): whitened PCs bilinearly upsampled + token-valid channel (nearest)."""
         z = np.load(token_file)
         tok, ok, (h, w) = z["tokens"].astype(np.float32), z["valid"], z["shape"]
-        k, th, tw = len(self.components), tok.shape[1], tok.shape[2]
-        pcs = (self.components @ (tok.reshape(768, -1) - self.mean[:, None])) / self.scale[:, None]
+        patch = int(z["patch"]) if "patch" in z.files else 16  # Prithvi files carry no patch
+        d, th, tw = tok.shape
+        if d != len(self.mean):
+            raise ValueError(f"{token_file}: {d}-d tokens, PCA fitted on {len(self.mean)}-d")
+        k = len(self.components)
+        pcs = (self.components @ (tok.reshape(d, -1) - self.mean[:, None])) / self.scale[:, None]
         pcs = pcs.reshape(k, th, tw)
         pcs[:, ~ok] = 0.0
         t = torch.from_numpy(pcs)[None]
         up = torch.nn.functional.interpolate(
-            t, size=(th * 16, tw * 16), mode="bilinear", align_corners=False
+            t, size=(th * patch, tw * patch), mode="bilinear", align_corners=False
         )
         up_np = up[0, :, : int(h), : int(w)].numpy()
-        okm = np.repeat(np.repeat(ok, 16, axis=0), 16, axis=1)[: int(h), : int(w)]
+        okm = np.repeat(np.repeat(ok, patch, axis=0), patch, axis=1)[: int(h), : int(w)]
         return np.concatenate([up_np, okm[None].astype(np.float32)]).astype(np.float32), okm
 
     def save(self, path: Path) -> None:
@@ -141,12 +174,14 @@ def extra_channels(
     arrays: list[np.ndarray] = []
     names: list[str] = []
     for s in specs:
-        if s.kind == "prithvi_pca":
+        if s.kind in ("prithvi_pca", "jepa_pca"):
             if pca is None:
-                raise ValueError("prithvi_pca feature requested but no PCA fitted")
-            arr, _ = pca.transform(tokens_path(root, scene_id))
+                raise ValueError(f"{s.kind} feature requested but no PCA fitted")
+            arr, _ = pca.transform(feature_tokens_path(root, s, scene_id))
             arrays.append(arr)
-            names += [f"prithvi.pc{i}" for i in range(len(pca.components))] + ["prithvi.__valid__"]
+            prefix = s.kind.removesuffix("_pca")
+            names += [f"{prefix}.pc{i}" for i in range(len(pca.components))]
+            names.append(f"{prefix}.__valid__")
         else:
             assert s.model_name is not None
             arrays.append(prediction_channel(root, scene_id, s.model_name, horizon_h))

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from wildfire.core.layers import ValueKind
 from wildfire.core.scene import SceneInputs, WildfireScene
@@ -53,6 +53,24 @@ class TensorSpec(BaseModel):
     channels: tuple[ChannelSpec, ...] = Field(min_length=1)
     include_valid_channels: bool = True
     fill_value: float = 0.0
+    modalities: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    """Optional grouping for multimodal models: modality name -> its layers. When set, every
+    layer in ``channels`` must belong to exactly one modality. Does not change the stack."""
+
+    @model_validator(mode="after")
+    def _modalities_cover_layers(self) -> TensorSpec:
+        if not self.modalities:
+            return self
+        grouped = [layer for layers in self.modalities.values() for layer in layers]
+        if len(grouped) != len(set(grouped)):
+            raise ValueError(f"a layer is in more than one modality: {sorted(grouped)}")
+        used = {ch.layer for ch in self.channels}
+        if set(grouped) != used:
+            raise ValueError(
+                f"modalities do not match channel layers: "
+                f"ungrouped {sorted(used - set(grouped))}, unknown {sorted(set(grouped) - used)}"
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -158,6 +176,20 @@ def stack_inputs(
         normalizable=tuple(normalizable),
         unknown_class_pixels=unknown,
     )
+
+
+def modality_channels(spec: TensorSpec, names: Sequence[str]) -> dict[str, tuple[int, ...]]:
+    """Channel indices of each modality in a stack with these ``names`` (``SceneTensor.names``).
+
+    A layer's ``__valid__`` channel goes with that layer's modality.
+    """
+    if not spec.modalities:
+        raise ValueError("tensor spec defines no modalities")
+    owner = {layer: m for m, layers in spec.modalities.items() for layer in layers}
+    groups: dict[str, list[int]] = {m: [] for m in spec.modalities}
+    for i, name in enumerate(names):
+        groups[owner[name.split(".", 1)[0]]].append(i)
+    return {m: tuple(idx) for m, idx in groups.items()}
 
 
 class NormalizationStats(BaseModel):

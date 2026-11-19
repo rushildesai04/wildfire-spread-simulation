@@ -1,0 +1,15 @@
+# Layers added to existing scenes with
+#   python -m wildfire.data add-layers --index data/datasets/<name>/index.jsonl \
+#       --config configs/layers_fire_progression.yaml
+# fire_progression: VIIRS detections of the last 72 h by age (providers/fire_progression.py);
+# same source, latency and confidence as the scenes' active_fire layer.
+layers:
+  - name: fire_progression
+    provider: fire_progression
+    params:
+      mode: api
+      source: VIIRS_SNPP_SP
+      lookback_hours: 72
+      assumed_latency_hours: 3
+      min_confidence: nominal
+      window_edges_h: [24, 48, 72]

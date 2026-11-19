@@ -1,6 +1,6 @@
 # HPC run status and next steps
 
-Last updated 2026-10-29. Update this file as steps complete.
+Last updated 2026-11-19. **Current state and next actions: `docs/HANDOFF_2026-11-18.md`.** Update this file as steps complete.
 
 ## Cluster facts
 
@@ -14,34 +14,102 @@ Last updated 2026-10-29. Update this file as steps complete.
 - Not yet verified: memory per node of `n2c48m24`. `physics.sbatch` asks for 32 GB; check
   with `sinfo -p n2c48m24,n2dc112m224 -o "%20P %5c %10m"` and use `n2dc112m224` if needed.
 - Repo clone: `/scratch/$USER/wildfire-spread-simulation`, branch
-  `feature/hpc-slurm-pipeline`, remote via the `github-me` SSH alias.
+  `feature/multimodal-fusion-experiments` (was `feature/hpc-slurm-pipeline`), remote via the `github-me` SSH alias.
 
 ## Done
 
 1. `scripts/hpc/setup.sh` (uv env, offline tests, Prithvi weights, 25 part configs).
 2. `scripts/hpc/smoke.sh` passed on the cluster.
-3. Submitted 2026-10-29: downloads `sbatch --array=0-24%5 scripts/hpc/download.sbatch`
-   (job 14794) and simulator build `sbatch scripts/hpc/simulators.sbatch` (job 14795).
+3. Downloads complete: 125 scenes from 25 fires.
+4. Simulators built (job 27811). System OpenMPI failed (`opal_pmix_base_select failed`);
+   `HPC_PRIVATE_MPI=1` builds a private OpenMPI via `scripts/hpc/build_openmpi.sh`.
+5. Physics (job 27842, 1 h 06 min, 2026-11-10): merge, splits (held-out fire 70/40,
+   held-out year 40/50 scenes), persistence, pyretechnics on all scenes, ELMFIRE and FARSITE
+   on all 75 test scenes, zero failures. Peak memory about 350 MB.
+6. Training (job 29176, A100, 49 min) and the multi-seed run (job 30215, A100: 7 learned
+   models x seeds 0-4 x 2 splits, training 1 h 52 min; root cancelled it mid-evaluate), then
+   evaluate + report on CPU (job 31343, 12 min). `docs/RESULTS.md` is seed-averaged.
+   GPU used: about 5.9 of 300 GPU h (2.8 of it failed L4 boots).
 
-## Next steps
+## Cluster reliability
 
-1. Check jobs 14794 / 14795 started cleanly:
-   `tail -n 30 data/logs/slurm/wf-download-14794_0.out` and
-   `tail -n 30 data/logs/slurm/wf-simulators-14795.out`.
-   - Connection errors: compute nodes lack internet; cancel and run
-     `bash scripts/hpc/download.sbatch` in tmux on the login node.
-   - `mpifort not on PATH`: fix `HPC_MODULES` in `site.sh`, resubmit simulators.
-2. When downloads finish: `python scripts/hpc/check_dataset.py`; resubmit failed task ids
-   (`sbatch --array=3,17 scripts/hpc/download.sbatch`) until all 25 parts are complete
-   (expected 125 scenes, as in `docs/RESULTS.md`).
-3. Simulator log must end with the `pytest -m simulator` tests passing.
-4. `sbatch scripts/hpc/physics.sbatch` (merge, splits, baselines, pyretechnics on all
-   scenes, ELMFIRE/FARSITE on test scenes).
-5. `sbatch --partition=g2-standard-12 --dependency=afterok:<physics_jobid> scripts/hpc/train.sbatch`
-   (Prithvi features, 5 learned models x 2 splits, evaluation, report).
-6. Compare `git diff docs/RESULTS.md` with the committed results (Mac/MPS run at `db9eb90`).
-   GPU runs are not bitwise reproducible; for final numbers set `device: cpu` in
-   `configs/experiment/train_*.yaml`.
+- `g2-standard-12` (L4) nodes often never boot; `c12m85-a100-1` has booted first try so far.
+  Submit GPU jobs with `--no-requeue` so a failed boot costs one attempt (about 10 min).
+  `bash scripts/hpc/boot_failures.sh` logs failures to `data/logs/slurm/boot_failures.tsv`.
+- Jobs held with "user env retrieval failed requeued held" happen at random on freshly
+  booted nodes (likely a slow user lookup at job launch). `site.sh` unsets the OOD
+  session's `SLURM_GET_USER_ENV=1`, which may help but does not prevent them (34142 was held
+  anyway). Held jobs cannot be released by users: `scancel`, resubmit, and re-link jobs that
+  depended on them.
+- Nodes also die mid-job (`NODE_FAIL`, then `CANCELLED by 0` on a 10-minute clock), including
+  OOD interactive sessions after 30-70 min, even under full CPU load: VMs are taken away, not
+  idle-reclaimed, so a keep-alive does not help. Hence:
+  - training checkpoints every epoch and resumes exactly (`modeling/learned/checkpoint.py`);
+    rerun the same job to continue;
+  - prediction is resumable per scene; evaluation and report run on CPU
+    (`scripts/hpc/evaluate.sbatch`), since learned-model inference is CPU-only;
+  - in interactive sessions, run long commands detached (`setsid nohup ... &`) with logs
+    under `data/logs/`, and commit often.
+
+## In progress: re-run on 70 fires (queued 2026-11-16)
+
+45 non-California fires added (`configs/experiment_west_*.yaml`, 218 scenes, all ok); total
+70 fires / ~343 scenes, 7 GACCs. Old split-dependent outputs (runs, evaluations, splits, JEPA
+features, per-split predictions) moved to `data/archive/2026-11-16_25fires/`; persistence and
+physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jobs.txt`):
+
+1. 33652 `physics.sbatch` (CPU): merge, splits fire/year/region (test NWCC), predict. Done
+   (2 h 07 min). FARSITE cannot finish one scene (2020-ORFWF-200406__20200915): it timed
+   out at 1 h and again at ~3.9 h (both timeouts raised, `data/logs/physics_farsite_long.yaml`).
+   Evaluation scores every model on the same scenes, so that scene drops out for all models
+   (at most 1 of ~100 test scenes, in splits where it is a test scene).
+2. JEPA (33654) and fusion_jepa (34151): done. JEPA probe (34209): done -> docs/JEPA_PROBE.md.
+3. STEPS="features train spread": node lost twice (33653, 34204), one launch held (34142);
+   fire and year splits complete (35/35 runs each); 34663 lost its node after 23 min
+   (region at 23 of 50 run dirs, mid region/unet_s3); resumed as 35035 (held), then 35056,
+   which lost its node after 56 min (region at 30 of 50). 2026-11-18/19: two L4 boot failures
+   (36595, 36610; the A100 queue was ~28 h then), then 37042 (A100) lost its node after 27 min
+   (region 31 of 50); resumed as 37222 (A100).
+4. 37223 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 37222).
+5. 37224 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 37222).
+
+Every step is resumable: if a node dies, resubmit the same command (without the
+dependency) and later jobs with a new dependency.
+
+## In progress: scaled-up dataset (2020-2024, >= 20k acres, daily scenes), queued 2026-11-18
+
+Code and configs: `data/logs/claude_job/PLAN.md` sections 1-5, committed 2026-11-17 (headless
+job 35330; report `data/logs/claude_job/REPORT.md`). 208 fires (70 + 138 new), parts
+ca_part00-207, held-out year = 2023-2024, out-of-core training stacks, D4 augmentation via
+`TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml`. Smoke build: job 35343.
+
+Downloads: NYU HPC asks for downloads on the DTNs, but none is reachable from this cloud
+cluster (dtn/gdtn/dtn-1: no route; dtn.torch: no key login) or from the user's laptop
+(2026-11-18), so they run on CPU nodes as before. They may be killed: every task logs
+progress to `data/logs/download/<job>_<task>.tsv`, and
+`uv run python scripts/hpc/download_progress.py` prints how far a run got (the threshold at the
+first kill) and the resubmit command for unfinished tasks.
+
+Downloads: 35515 (+35837 for task 111) built all 208 parts. Parts 117-120 (four eastern New
+Mexico 2022 fires) failed with WindowError: the boxes lie east of the GOES-17 CONUS sector.
+Fixed in commit 204d588 (the goes_fire layer is recorded as missing, not a scene failure) and
+rebuilt by 36417; `check_dataset.py` now passes (all parts complete).
+
+Chain v6 (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
+
+1. 37225 `check_dataset.py && archive_experiment.sh 70fires` (afterok on the 70-fire 37223/37224).
+2. 37226 `physics.sbatch`: merge, splits, predictions.
+3. 37227 train (`features train spread`) and 37228 JEPA, A100, seeds 0-4, scale overrides.
+4. 37229 evaluate + report, 37230 ablate, 37231 JEPA probe (CPU).
+
+Exploration (worktree `/scratch/am16489/wildfire-explore`, branch
+`feature/explore-trajectory-calibration`, local commits; report in its
+`data/logs/claude_job/REPORT.md`, results `docs/EXPLORE_2026-11.md`): GPU run of `unet_traj` /
+`fusion_traj` 37232 (A100), then CPU evaluation 37233 (fire) / 37234 (year).
+
+If a job fails or loses its node, the later ones go DependencyNeverSatisfied: resubmit the
+failed step (exact submit lines: `sacct -j <id> -X -o SubmitLine%2000`), then the later steps
+with the new dependency.
 
 ## After the baseline reproduction (research work, `docs/NEXT_STEPS.md` item 4 onwards)
 

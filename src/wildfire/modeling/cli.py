@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 
 
 PATH_KEYS = ("workdir", "run_dir")
+PATH_LIST_KEYS = ("run_dirs",)
 
 
 def resolve_config_paths(params: dict[str, object], base: Path) -> dict[str, object]:
@@ -36,6 +37,15 @@ def resolve_config_paths(params: dict[str, object], base: Path) -> dict[str, obj
         v = out.get(key)
         if isinstance(v, str) and not Path(v).is_absolute():
             out[key] = os.path.normpath(base / v)
+    for key in PATH_LIST_KEYS:
+        vs = out.get(key)
+        if isinstance(vs, list):
+            out[key] = [
+                os.path.normpath(base / v)
+                if isinstance(v, str) and not Path(v).is_absolute()
+                else v
+                for v in vs
+            ]
     cmd = out.get("command")
     if isinstance(cmd, list):
         out["command"] = [
@@ -119,6 +129,8 @@ def _fit_spread(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
 
     if args.physics_model and args.kind != "logistic":
         parser.error("--physics-model applies to --kind logistic only")
+    if args.features != "base" and args.kind != "logistic":
+        parser.error("--features applies to --kind logistic only")
     root = DataPaths.from_env(args.data_dir).root
     fd = load_fit_data(root, args.index, args.split, args.horizon_h)
     if args.kind == "ca":
@@ -126,12 +138,17 @@ def _fit_spread(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
 
         from wildfire.modeling.spread.ca_train import CATrainConfig, fit_ca
 
-        cfg = CATrainConfig(horizon_h=args.horizon_h, device=args.device)
+        extra = yaml.safe_load(args.ca_config.read_text()) if args.ca_config else {}
+        if not isinstance(extra, dict) or {"horizon_h", "device"} & set(extra):
+            parser.error("--ca-config: a mapping of CATrainConfig fields (not horizon_h/device)")
+        cfg = CATrainConfig(horizon_h=args.horizon_h, device=args.device, **extra)
         if args.iterations:
             cfg = replace(cfg, iterations=args.iterations)
         run = fit_ca(fd, args.name, cfg)
     elif args.kind == "logistic":
-        run = fit_logistic(fd, args.name, physics_model=args.physics_model)
+        run = fit_logistic(
+            fd, args.name, physics_model=args.physics_model, trajectory=args.features == "traj"
+        )
     else:
         run = fit_capsule(fd, args.name, wind=args.kind == "wind_buffer")
     path = write_run(run, args.out)
@@ -158,6 +175,35 @@ def _features(args: argparse.Namespace) -> int:
         compute_tokens(load_scene(paths.root / e.scene_dir).inputs(), paths.root, encoder)
         log.info("[%d/%d] prithvi tokens %s", i, len(entries), e.scene_id)
     print(f"prithvi tokens for {len(entries)} scene(s)")
+    return 0
+
+
+def _calibrate(args: argparse.Namespace) -> int:
+    from wildfire.modeling.learned.calibrate import THRESHOLD_FILE, calibrate_run, load_threshold
+    from wildfire.modeling.learned.model import LearnedSceneModel
+
+    root = DataPaths.from_env(args.data_dir).root
+    for run in args.run:
+        if not args.force and (run / THRESHOLD_FILE).exists():
+            try:
+                load_threshold(run, LearnedSceneModel(run_dir=run).version)
+                log.info("calibrate %s: up to date", run)
+                continue
+            except ValueError:
+                log.info("calibrate %s: stale threshold.json, recomputing", run)
+        out = calibrate_run(run, root, args.index)
+        print(f"{run}: threshold {out['threshold']:.3f} ({out['selection']})")
+    return 0
+
+
+def _jepa_features(args: argparse.Namespace) -> int:
+    from wildfire.modeling.learned.features import jepa_dir
+    from wildfire.modeling.learned.jepa import extract_features
+
+    root = DataPaths.from_env(args.data_dir).root
+    entries = read_index(args.index)
+    out = extract_features(args.run, root, entries, jepa_dir(root, args.name))
+    print(f"jepa features for {len(entries)} scene(s) -> {out}")
     return 0
 
 
@@ -200,21 +246,72 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--name", required=True, help="model_name written on predictions")
     ps.add_argument("--horizon-h", type=float, required=True)
     ps.add_argument("--physics-model", help="logistic only: stored physics prediction to use")
+    ps.add_argument(
+        "--features",
+        choices=["base", "traj"],
+        default="base",
+        help="logistic only: traj adds fire-trajectory features (fire_progression layer)",
+    )
     ps.add_argument("--out", required=True, type=Path, help="run directory")
     ps.add_argument("--device", default="cpu", help="ca only: torch device (cpu is reproducible)")
     ps.add_argument("--iterations", type=int, help="ca only: optimisation steps")
+    ps.add_argument("--ca-config", type=Path, help="ca only: YAML of CATrainConfig fields (v2)")
     pf = sub.add_parser(
         "features", help="precompute frozen Prithvi tokens for an index (needs [learn])"
     )
     pf.add_argument("--index", required=True, type=Path)
     pf.add_argument("--weights", type=Path, help="default: download pinned HF revision")
+    pj = sub.add_parser(
+        "pretrain-jepa", help="self-supervised multimodal JEPA on a split's fit scenes"
+    )
+    pj.add_argument("--index", required=True, type=Path)
+    pj.add_argument("--split", required=True, type=Path)
+    pj.add_argument("--tensor-spec", required=True, type=Path, help="must define modalities")
+    pj.add_argument("--config", required=True, type=Path, help="JEPAConfig YAML")
+    pj.add_argument("--out", required=True, type=Path, help="run directory")
+    pj.add_argument(
+        "--extra-index",
+        type=Path,
+        help="extra pretraining-only pool (refused if it overlaps val/test fires or areas)",
+    )
+    pjf = sub.add_parser("jepa-features", help="per-patch JEPA encoder features for an index")
+    pjf.add_argument("--run", required=True, type=Path, help="pretrain-jepa run directory")
+    pjf.add_argument("--index", required=True, type=Path)
+    pjf.add_argument("--name", required=True, help="output: <data>/features/jepa/<name>/")
+    pc = sub.add_parser(
+        "calibrate",
+        help="validation-tuned decision threshold for learned runs -> <run>/threshold.json",
+    )
+    pc.add_argument("--run", required=True, nargs="+", type=Path, help="run directories")
+    pc.add_argument("--index", type=Path, help="default: the index in each run.json")
+    pc.add_argument("--force", action="store_true", help="recompute existing threshold.json")
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
+
+    if args.command == "calibrate":
+        return _calibrate(args)
 
     if args.command == "predict-index":
         return _predict_index(args, parser)
     if args.command == "features":
         return _features(args)
+    if args.command == "jepa-features":
+        return _jepa_features(args)
+    if args.command == "pretrain-jepa":
+        from wildfire.modeling.learned.jepa import JEPAConfig, pretrain
+
+        print(
+            pretrain(
+                args.index,
+                DataPaths.from_env(args.data_dir).root,
+                args.split,
+                TensorSpec.model_validate(yaml.safe_load(args.tensor_spec.read_text())),
+                JEPAConfig.model_validate(yaml.safe_load(args.config.read_text())),
+                args.out,
+                extra_index=args.extra_index,
+            )
+        )
+        return 0
 
     if args.command == "train":
         from wildfire.modeling.learned.train import TrainConfig, train

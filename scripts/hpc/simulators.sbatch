@@ -14,6 +14,11 @@
 cd "${SLURM_SUBMIT_DIR:-.}"
 source scripts/hpc/env.sh
 
+if [ "${HPC_PRIVATE_MPI:-0}" = "1" ]; then
+    bash scripts/hpc/build_openmpi.sh
+    export PATH="$REPO/simulators/elmfire/build/openmpi/bin:$PATH"
+fi
+
 for tool in mpifort g++ make git; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "error: $tool not on PATH; set HPC_MODULES in scripts/hpc/site.sh" >&2

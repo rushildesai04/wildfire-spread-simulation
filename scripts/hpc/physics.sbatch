@@ -6,7 +6,7 @@
 #   sbatch scripts/hpc/physics.sbatch
 #SBATCH --job-name=wf-physics
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=32G
+#SBATCH --mem=22G  # n2c48m24 nodes have 23.5 GB
 #SBATCH --time=24:00:00
 #SBATCH --output=data/logs/slurm/%x-%j.out
 

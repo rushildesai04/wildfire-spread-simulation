@@ -115,3 +115,36 @@ def test_validation_is_carved_by_fire(ds: tuple[DataPaths, Path, Path]) -> None:
     fit, val = split_train_val(entries, 0.5, seed=0)
     assert {e.fire_id for e in fit}.isdisjoint({e.fire_id for e in val})
     assert len(fit) + len(val) == len(entries) and val
+
+
+@pytest.mark.parametrize("arch", ["unet", "pixel_logistic"])
+def test_interrupted_training_resumes_exactly(
+    ds: tuple[DataPaths, Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arch: str
+) -> None:
+    from wildfire.modeling.learned import train as train_mod
+    from wildfire.modeling.learned.checkpoint import CHECKPOINT, CheckpointMismatch
+
+    paths, index, split = ds
+    cfg = _cfg(arch, epochs=3)
+    ref = train(index, paths.root, split, SPEC, cfg, tmp_path / "ref")
+
+    real, calls = train_mod._patches, []
+
+    def crash_on_third(*a: object, **k: object) -> object:
+        calls.append(1)
+        if len(calls) == 3:
+            raise KeyboardInterrupt  # job killed during epoch 3
+        return real(*a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(train_mod, "_patches", crash_on_third)
+    with pytest.raises(KeyboardInterrupt):
+        train(index, paths.root, split, SPEC, cfg, tmp_path / "run")
+    assert (tmp_path / "run" / CHECKPOINT).exists()
+    monkeypatch.setattr(train_mod, "_patches", real)
+    with pytest.raises(CheckpointMismatch):  # a changed setup never resumes silently
+        train(index, paths.root, split, SPEC, _cfg(arch, epochs=3, lr=0.01), tmp_path / "run")
+    run = train(index, paths.root, split, SPEC, cfg, tmp_path / "run")
+    assert not (run / CHECKPOINT).exists()
+    assert (run / "model.pt").read_bytes() == (ref / "model.pt").read_bytes()
+    ha = json.loads((run / "run.json").read_text())["history"]
+    assert ha == json.loads((ref / "run.json").read_text())["history"]

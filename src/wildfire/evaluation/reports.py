@@ -166,3 +166,63 @@ def bootstrap_by_fire(
                 )
         rows.append(row)
     return rows
+
+
+def paired_permutation_test(
+    records: Sequence[EvaluationRecord],
+    metric: str,
+    model: str,
+    baseline: str,
+    n_perm: int = 20000,
+    seed: int = 0,
+) -> dict[str, Any] | None:
+    """Two-sided sign-flip test of mean(model - baseline) over fires both were scored on.
+
+    The fire is the unit (its scenes are averaged first), as in ``bootstrap_by_fire``. Under
+    H0 each fire's difference is symmetric around 0, so its sign is exchangeable. With at most
+    16 fires all 2^n sign patterns are enumerated (exact p); otherwise ``n_perm`` random
+    patterns are drawn and p = (1 + #extreme) / (1 + n_perm). Returns None without common fires.
+    """
+    import itertools
+
+    import numpy as np
+
+    per = fire_level_means(records, metric)
+    a, b = per.get(model, {}), per.get(baseline, {})
+    common = sorted(set(a) & set(b))
+    if not common:
+        return None
+    d = np.array([a[f] - b[f] for f in common])
+    obs = abs(d.mean())
+    eps = 1e-12 * max(1.0, obs)
+    if len(d) <= 16:
+        signs = np.array(list(itertools.product((1.0, -1.0), repeat=len(d))))
+        p = float((np.abs(signs @ d / len(d)) >= obs - eps).mean())
+        exact = True
+    else:
+        rng = np.random.default_rng(seed)
+        signs = rng.choice((1.0, -1.0), size=(n_perm, len(d)))
+        hits = int((np.abs(signs @ d / len(d)) >= obs - eps).sum())
+        p = (1 + hits) / (1 + n_perm)
+        exact = False
+    return {
+        "model_name": model,
+        "baseline": baseline,
+        "metric": metric,
+        "n_fires": len(d),
+        "diff": float(d.mean()),
+        "p": p,
+        "exact": exact,
+    }
+
+
+def holm_adjust(pvalues: Sequence[float]) -> list[float]:
+    """Holm-Bonferroni adjusted p-values (family-wise error control), in input order."""
+    m = len(pvalues)
+    order = sorted(range(m), key=lambda i: pvalues[i])
+    adj = [0.0] * m
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (m - rank) * pvalues[i]))
+        adj[i] = running
+    return adj

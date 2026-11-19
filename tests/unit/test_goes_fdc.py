@@ -18,12 +18,13 @@ from wildfire.core.scene import SceneSpec
 from wildfire.core.temporal import parse_utc
 from wildfire.data.cache import RawCache
 from wildfire.data.http import HttpClient
-from wildfire.data.providers.base import LayerRequest
+from wildfire.data.providers.base import LayerRequest, LayerUnavailable
 from wildfire.data.providers.goes_fdc import (
     GoesFdc,
     GoesFormatError,
     parse_goes_time,
     parse_listing,
+    sector_window,
 )
 from wildfire.data.providers.raster_io import grid_tag
 
@@ -132,3 +133,15 @@ def test_admissibility_and_composite_from_cache(tmp_path: Path) -> None:
         hrs[fired], (AS_OF - parse_goes_time("20212402333550")).total_seconds() / 3600
     )
     assert (hrs[~fired & layer.valid[2]] == 1.0).all()  # censored at lookback
+
+
+def test_sector_window_clips_and_reports_outside_sector() -> None:
+    # 2 km sector grid, 2500 x 1500 pixels, origin (0, 0)
+    tr = from_origin(0.0, 0.0, 2000.0, 2000.0)
+    inside = sector_window((10_000.0, -30_000.0, 40_000.0, -10_000.0), tr, 2500, 1500)
+    assert (inside.col_off, inside.row_off) == (3, 3)
+    assert (inside.width, inside.height) == (19, 14)
+    edge = sector_window((4_990_000.0, -30_000.0, 5_010_000.0, -10_000.0), tr, 2500, 1500)
+    assert edge.col_off + edge.width == 2500
+    with pytest.raises(LayerUnavailable, match="outside the FDC sector"):
+        sector_window((5_038_000.0, -30_000.0, 5_068_000.0, -10_000.0), tr, 2500, 1500)

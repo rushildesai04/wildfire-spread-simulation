@@ -296,13 +296,10 @@ class Firms(Provider[FirmsQuery | Path, FirmsParams]):
             out.append(Fetched(path=path, artifact=art, item=it))
         return out
 
-    def build(self, req: LayerRequest, fetched: list[Fetched]) -> list[Layer]:
-        p = self.parse_params(req)
-        spec, grid = req.spec, req.spec.grid
-        as_of = spec.as_of
-        latency = timedelta(hours=p.assumed_latency_hours)
+    @staticmethod
+    def _detections(fetched: list[Fetched], p: FirmsParams) -> list[Detection]:
+        """Every detection at/above min_confidence in the fetched CSVs, de-duplicated."""
         min_conf = _CONF_RANK[p.min_confidence]
-
         seen: set[tuple[float, float, datetime]] = set()
         dets: list[Detection] = []
         for f in fetched:
@@ -311,6 +308,26 @@ class Firms(Provider[FirmsQuery | Path, FirmsParams]):
                 if d.confidence >= min_conf and k not in seen:
                     seen.add(k)
                     dets.append(d)
+        return dets
+
+    @staticmethod
+    def _quality_flags(p: FirmsParams) -> list[str]:
+        flags = [
+            "absence_of_detection_is_not_absence_of_fire",
+            "footprint_axis_aligned_approximation",
+        ]
+        if sensor_of(p.source) == "modis":
+            flags.append("modis_1km_footprints")
+        if p.source.endswith("_SP"):
+            flags.append("standard_processing_used_as_nrt_proxy")
+        return flags
+
+    def build(self, req: LayerRequest, fetched: list[Fetched]) -> list[Layer]:
+        p = self.parse_params(req)
+        spec, grid = req.spec, req.spec.grid
+        as_of = spec.as_of
+        latency = timedelta(hours=p.assumed_latency_hours)
+        dets = self._detections(fetched, p)
 
         start = as_of - timedelta(hours=p.lookback_hours)
         input_end = as_of - latency
@@ -321,14 +338,7 @@ class Firms(Provider[FirmsQuery | Path, FirmsParams]):
             len(inputs),
         )
 
-        flags = [
-            "absence_of_detection_is_not_absence_of_fire",
-            "footprint_axis_aligned_approximation",
-        ]
-        if sensor_of(p.source) == "modis":
-            flags.append("modis_1km_footprints")
-        if p.source.endswith("_SP"):
-            flags.append("standard_processing_used_as_nrt_proxy")
+        flags = self._quality_flags(p)
         prov = Provenance(
             provider=self.name,
             dataset=p.source,

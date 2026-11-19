@@ -40,7 +40,9 @@ import numpy as np
 import rasterio
 from pydantic import Field
 from rasterio.enums import Resampling
+from rasterio.errors import WindowError
 from rasterio.io import MemoryFile
+from rasterio.transform import Affine
 from rasterio.windows import Window, from_bounds
 
 from wildfire.core.grid import GridSpec
@@ -48,7 +50,13 @@ from wildfire.core.layers import BandInfo, Layer, LayerMeta, LayerRole, ValueKin
 from wildfire.core.provenance import Provenance, SourceArtifact
 from wildfire.core.temporal import AvailabilityBasis, TemporalInfo, TemporalKind
 from wildfire.data.alignment import SourceRaster, align
-from wildfire.data.providers.base import Fetched, LayerRequest, Provider, ProviderParams
+from wildfire.data.providers.base import (
+    Fetched,
+    LayerRequest,
+    LayerUnavailable,
+    Provider,
+    ProviderParams,
+)
 from wildfire.data.providers.raster_io import grid_tag
 
 log = logging.getLogger(__name__)
@@ -274,6 +282,27 @@ class GoesFdc(Provider[Scan, GoesFdcParams]):
         ]
 
 
+def sector_window(
+    bounds: tuple[float, float, float, float], transform: Affine, width: int, height: int
+) -> Window:
+    """Window of the scene bounds (plus a 2-pixel margin) on the sector grid.
+
+    Raises LayerUnavailable when the scene lies entirely outside the sector, e.g. an
+    eastern New Mexico box against the GOES-West CONUS sector, so the layer is recorded
+    as missing instead of failing the whole scene.
+    """
+    w, s, e, n = bounds
+    res = abs(transform.a)
+    win = from_bounds(w - 2 * res, s - 2 * res, e + 2 * res, n + 2 * res, transform=transform)
+    win = win.round_offsets(op="floor").round_lengths(op="ceil")
+    try:
+        return win.intersection(Window(0, 0, width, height))
+    except WindowError as exc:
+        raise LayerUnavailable(
+            f"scene is outside the FDC sector ({width}x{height} pixels): {win}"
+        ) from exc
+
+
 def clip_fdc(body: bytes, grid: GridSpec, out: Path) -> None:
     """Clip Mask and Power from an in-memory FDC NetCDF to the scene (native GOES grid)."""
     with MemoryFile(body, ext=".nc") as mem:
@@ -281,16 +310,7 @@ def clip_fdc(body: bytes, grid: GridSpec, out: Path) -> None:
         with rasterio.open(f"netcdf:{base}:Mask") as m, rasterio.open(f"netcdf:{base}:Power") as pw:
             if m.crs is None or m.transform.is_identity:
                 raise GoesFormatError("FDC Mask has no georeferencing")
-            w, s, e, n = grid.bounds_in(m.crs)
-            res = abs(m.transform.a)
-            win = from_bounds(
-                w - 2 * res, s - 2 * res, e + 2 * res, n + 2 * res, transform=m.transform
-            )
-            win = (
-                win.round_offsets(op="floor")
-                .round_lengths(op="ceil")
-                .intersection(Window(0, 0, m.width, m.height))
-            )
+            win = sector_window(grid.bounds_in(m.crs), m.transform, m.width, m.height)
             mask = m.read(1, window=win)
             power = pw.read(1, window=win, masked=False).astype(np.float32)
             # Verified 2026-10-08: Power is float32, scale 1, offset 0, fill -9 (true MW).

@@ -32,7 +32,7 @@ export DATA
 if [ -f .env ]; then
     set -a
     # shellcheck disable=SC1091
-    source .env
+    source ./.env  # ./ : in POSIX sh (sbatch --wrap) a bare name is only searched on PATH
     set +a
 fi
 

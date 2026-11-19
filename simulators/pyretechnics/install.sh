@@ -44,7 +44,7 @@ if [ "${PYTHON311}" != "3.11" ] && [ ! -x "${PYTHON311}" ]; then
 fi
 
 echo "Creating pyretechnics env at ${ENV_DIR} (Python 3.11) ..."
-uv venv --python "${PYTHON311}" "${ENV_DIR}"
+uv venv --clear --python "${PYTHON311}" "${ENV_DIR}"  # --clear: safe to re-run
 
 echo "Installing pinned packages ..."
 uv pip install --python "${ENV_DIR}/bin/python" \
