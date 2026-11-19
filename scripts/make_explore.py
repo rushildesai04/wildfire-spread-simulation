@@ -46,8 +46,18 @@ BASELINE_ROWS = [
     "front_logistic",
     "front_logistic_traj",
     "ours_ca",
+    "ours_ca_v2",
 ]
-BASELINE_REF = {"front_logistic_traj": "front_logistic"}
+BASELINE_REF = {"front_logistic_traj": "front_logistic", "ours_ca_v2": "ours_ca"}
+REVIEW_CONTRASTS = {
+    # pre-registered contrasts of docs/REVIEW_2026-11-19_JEPA_FUSION.md: model -> control
+    "unet_spread": "unet",  # M1 spread-aligned training
+    "fusion_spread": "fusion",  # M1
+    "fusion_gated": "fusion",  # M2 gated fusion
+    "fusion_gated_spread": "fusion",  # M1 + M2
+    "unet_jepa_temporal": "unet_jepa",  # M3 temporal JEPA
+    "fusion_jepa_temporal": "fusion_jepa",  # M3
+}
 """Baselines tested against a reference baseline (same model without the new inputs)."""
 VARIANTS = [
     ("", "seed avg"),
@@ -171,6 +181,47 @@ def _split_tables(data: Path, split: str) -> list[str]:
             f"| {fam} | {', '.join(f'{t:.3f}' for t in vals)} | {float(np.median(vals)):.3f} "
             f"| {np.mean(at_t):.3f} | {np.mean(at_5):.3f} |"
         )
+    out.append("")
+    out += _review_contrasts(recs, names, sfx, means)
+    return out
+
+
+def _review_contrasts(
+    recs: list[Any], names: set[str], sfx: str, means: dict[str, dict[str, float]]
+) -> list[str]:
+    """Pre-registered review contrasts (model vs its control, same variant): paired sign-flip
+    test on new-burn IoU over test fires, Holm over this table; AP / far-front deltas are
+    differences of fire means (descriptive)."""
+    pairs = [
+        (f"{m}{v}{sfx}", f"{c}{v}{sfx}", f"{m} vs {c} ({label})")
+        for m, c in REVIEW_CONTRASTS.items()
+        for v, label in (("", "seed avg"), ("_ens", "ensemble"))
+        if f"{m}{v}{sfx}" in names and f"{c}{v}{sfx}" in names
+    ]
+    if not pairs:
+        return []
+    tests = [paired_permutation_test(recs, "new_iou", a, b) for a, b, _ in pairs]
+    valid = [t["p"] for t in tests if t is not None]
+    adj = iter(holm_adjust(valid))
+    holm = [next(adj) if t is not None else None for t in tests]
+
+    def delta(metric: str, a: str, b: str) -> str:
+        x, y = means[metric].get(a), means[metric].get(b)
+        return "n/a" if x is None or y is None else f"{x - y:+.3f}"
+
+    out = [
+        "### Review contrasts (pre-registered, docs/REVIEW_2026-11-19_JEPA_FUSION.md)",
+        "",
+        "| contrast | Δ new-burn IoU (p, p_Holm) | Δ new-burn AP | Δ far-front IoU |",
+        "|---|---|---|---|",
+    ]
+    for (a, b, label), t, h in zip(pairs, tests, holm, strict=True):
+        cell = (
+            "n/a"
+            if t is None or h is None
+            else f"{t['diff']:+.3f} (p {t['p']:.3f}, p_Holm {h:.3f})"
+        )
+        out.append(f"| {label} | {cell} | {delta('new_ap', a, b)} | {delta('far_iou', a, b)} |")
     out.append("")
     return out
 
