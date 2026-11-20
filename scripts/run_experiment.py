@@ -145,9 +145,18 @@ def step_merge() -> None:
     from wildfire.core.dataset import append_entries, read_index
 
     datasets = DATA / "datasets"
-    parts = sorted([*datasets.glob("ca_part*/index.jsonl"), *datasets.glob("ca_20??/index.jsonl")])
+    # ca_part* (HPC parts) and the per-config datasets ca_20XX / west_20XX (local builds of
+    # configs/experiment_{ca,west}_20XX.yaml); west_* was missing until 2026-11-19, which
+    # silently dropped the 45 non-California fires from a local build.
+    parts = sorted(
+        [
+            *datasets.glob("ca_part*/index.jsonl"),
+            *datasets.glob("ca_20??/index.jsonl"),
+            *datasets.glob("west_20??/index.jsonl"),
+        ]
+    )
     if not parts:
-        raise SystemExit(f"no ca_part*/ or ca_20??/ datasets under {datasets}")
+        raise SystemExit(f"no ca_part*/, ca_20??/ or west_20??/ datasets under {datasets}")
     entries = [e for p in parts for e in read_index(p, only_ok=False)]
     latest = {e.scene_id: e for e in entries}
     INDEX.parent.mkdir(parents=True, exist_ok=True)
@@ -221,17 +230,18 @@ def step_predict() -> None:
     buf = DATA / "logs" / "persistence_buf.yaml"
     buf.write_text("buffer_m: 480.0\n")
     _model_cli(["predict-index", *idx, "--model", "persistence", "--model-config", str(buf)])
-    _model_cli(
-        [
-            "predict-index",
-            *idx,
-            "--model",
-            "external_physics",
-            "--model-config",
-            str(CFG / "physics_pyretechnics.yaml"),
-        ]
-    )
-    for sim in ("elmfire", "farsite"):
+    if "pyretechnics" in PHYSICS:
+        _model_cli(
+            [
+                "predict-index",
+                *idx,
+                "--model",
+                "external_physics",
+                "--model-config",
+                str(CFG / "physics_pyretechnics.yaml"),
+            ]
+        )
+    for sim in [s for s in ("elmfire", "farsite") if s in PHYSICS]:
         _model_cli(
             [
                 "predict-index",
@@ -247,6 +257,9 @@ def step_predict() -> None:
 
 
 def step_features() -> None:
+    if not any("prithvi" in cfg for cfg, _ in LEARNED.values()):
+        log.info("features: no Prithvi model selected, skipped")
+        return
     _model_cli(["features", "--index", str(INDEX)])
 
 
@@ -772,6 +785,19 @@ def main() -> int:
         help="step jepa: extra pretraining-only pool (refused if near val/test fires)",
     )
     ap.add_argument(
+        "--physics",
+        choices=["all", "pyretechnics", "none"],
+        default="all",
+        help="physics simulators to predict/evaluate (local runs without ELMFIRE/FARSITE); "
+        "without pyretechnics, hybrid and front_logistic_phys are dropped too",
+    )
+    ap.add_argument(
+        "--learned",
+        nargs="+",
+        choices=list(LEARNED),
+        help="train/evaluate only these default learned models (opt-in ones via --with-models)",
+    )
+    ap.add_argument(
         "--ablate-weather",
         action="store_true",
         help="ablate: also hide the weather FiLM conditioning of fusion models",
@@ -795,6 +821,14 @@ def main() -> int:
         for k in [k for k in SPLITS if k not in args.splits]:
             del SPLITS[k]
     VARIANTS[:] = args.variants
+    if args.physics != "all":
+        PHYSICS[:] = ["pyretechnics"] if args.physics == "pyretechnics" else []
+        if "pyretechnics" not in PHYSICS:
+            LEARNED.pop("hybrid", None)  # physics prediction is one of its inputs
+            SPREAD.pop("front_logistic_phys", None)
+    if args.learned:
+        for k in [k for k in LEARNED if k not in args.learned]:
+            del LEARNED[k]
     ABLATE_WEATHER[0] = args.ablate_weather
     JEPA_VARIANT[0] = "" if args.jepa_variant == "default" else f"_{args.jepa_variant}"
     JEPA_EXTRA_INDEX[0] = args.jepa_extra_index
