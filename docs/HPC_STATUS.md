@@ -113,6 +113,17 @@ Exploration (worktree `/scratch/am16489/wildfire-explore`, branch
 `fusion_traj` 39413 (A100, `--requeue`; 3 of 20 runs done by earlier attempts), then CPU
 evaluation 39414 (fire) / 39415 (year).
 
+Review experiments (`docs/REVIEW_2026-11-19_JEPA_FUSION.md`, merged from `main` 2026-11-22),
+run in the explore worktree (fast-forwarded to `main`) on its 70-fire data so the scale-up
+chain's archive/rebuild of the main checkout's data cannot interfere. Submitted with
+`SPLITS="fire year" GPU_PARTITION=c12m85-a100-1 bash scripts/hpc/submit_review_jobs.sh`
+(ids in the worktree's `data/logs/review_jobs.txt`; est. 8-12 GPU-h):
+train 39526 (fire) / 39527 (year) `unet_spread fusion_spread fusion_gated fusion_gated_spread`
+x seeds 0-4; 39528 `ours_ca_v2`; temporal JEPA 39529 (fire) / 39530 (year), seeds 0-2;
+then 39531 ensemble + evaluate and 39532 ablate (incl. weather), CPU. Afterwards:
+`python scripts/make_explore.py` in the worktree. Region split not included (its 70-fire
+training is still 39403 in the main checkout).
+
 If a job fails or loses its node, the later ones go DependencyNeverSatisfied: resubmit the
 failed step (exact submit lines: `sacct -j <id> -X -o SubmitLine%2000`), then the later steps
 with the new dependency.
