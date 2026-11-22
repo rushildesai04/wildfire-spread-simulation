@@ -55,6 +55,22 @@ Last updated 2026-11-22. **Current state and next actions: `docs/HANDOFF_2026-11
   - in interactive sessions, run long commands detached (`setsid nohup ... &`) with logs
     under `data/logs/`, and commit often.
 
+## Watchdog (since 2026-11-22)
+
+`scripts/hpc/watchdog.sbatch` (partition `interactive`, 2 CPUs, ~48 CPU-h/day) runs
+`scripts/hpc/watchdog.py` every 10 min over `data/logs/watchdog/tasks.json` (one entry per
+chain job: sbatch args, workdir, deps). It resubmits jobs that root cancelled, that lost their
+node or timed out, and pending jobs stuck on DependencyNeverSatisfied / launch-held; it retries
+a real FAILED job once, then blocks its dependents; it never touches jobs you cancelled yourself.
+The manifest always holds the current job id of every task (the ids below go stale once it
+resubmits). Log: `data/logs/watchdog/wf-watchdog-<id>.out`. It keeps its node ~90% busy and
+queues a successor (`afterany`) that takes over if it is killed. Stop: `touch
+data/logs/watchdog/STOP`. Restart: `sbatch --partition=interactive scripts/hpc/watchdog.sbatch`
+(the explicit partition matters: `site.sh` exports SBATCH_PARTITION). New chain jobs must be
+added to the manifest to be watched. Account caps: 300 GPU-h and 6000 CPU-h
+(`scontrol show assoc_mgr accounts=csci_ga_2271-2026fa users=$USER flags=assoc`); every
+`n2c48m24` job is billed the whole 24-CPU node.
+
 ## In progress: re-run on 70 fires (queued 2026-11-16)
 
 45 non-California fires added (`configs/experiment_west_*.yaml`, 218 scenes, all ok); total
