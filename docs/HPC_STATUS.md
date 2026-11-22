@@ -140,6 +140,18 @@ or dependencies of pending jobs here, so moving jobs means resubmitting the whol
 chain (ids in `data/logs/pair/ids.txt`). Started at once: 39719 (70-fire train | traj +
 ca_v2), 39720 (review train fire | year), 39721 (temporal JEPA fire | year).
 
+**Outcome:** root cancelled all three pair jobs (`CANCELLED by 0` at 15:21 and 17:21, node
+reclaim; `--requeue` does not apply to a root cancel), and Slurm then dropped every dependent.
+Saved: region 33/50, temporal JEPA year complete, fire 3 pretrains + 4/6 downstream, traj 7/40,
+review train 6/40. By 23:30 the 1x A100 partition had capacity again.
+
+**Chain v8 (2026-11-22 23:35, 1x A100 `--requeue`, ids also in `data/logs/pair/ids.txt`),
+supersedes every id above:** main: 70-fire train 40134 -> evaluate 40135 / ablate 40136 ->
+archive 40137 -> physics 40138 -> scale train 40139 / JEPA 40140 -> evaluate 40141 / ablate 40142
+/ probe 40143. Explore worktree: traj 40144 -> xeval 40149 / 40150; ours_ca_v2 40145; review
+train 40146 (fire) / 40147 (year); temporal JEPA fire 40148 (year needs nothing); review
+evaluate 40151, ablate 40152.
+
 If a job fails or loses its node, the later ones go DependencyNeverSatisfied: resubmit the
 failed step (exact submit lines: `sacct -j <id> -X -o SubmitLine%2000`), then the later steps
 with the new dependency.
