@@ -63,6 +63,117 @@ FEATURE_NAMES: tuple[str, ...] = (
 
 PHYSICS_FEATURES: tuple[str, ...] = ("physics_burn", "physics_near_1km")
 
+PROGRESSION_LAYER = "fire_progression"
+TRAJECTORY_FEATURES: tuple[str, ...] = (
+    # From the fire_progression layer (VIIRS detections of the last 72 h by age; added
+    # 2026-11-18, docs/EXPLORE_2026-11.md). All admissible at as_of (t + latency <= as_of).
+    "front_near_1km",  # exp(-distance to the newest overpass's detections / 1 km)
+    "growth_cos",  # cos(offset from the fire vs. recent growth direction); 0 at d = 0
+    "growth_x_near",  # growth_cos * min(growth distance / 5 km, 1) * near_1p5km
+    "log_area_growth",  # log1p(area 3-24 h km^2) - log1p(area 24-48 h km^2), scene-level
+    "recency",  # exp(-hours since last detection / 24 h); 0 where never detected
+    "burned_out",  # detected 24-72 h ago but not in the last 24 h
+    "burn_age",  # hours since first detection / 72 h (1 where never detected)
+)
+FRONT_SLACK_H = 6.0
+"""Detections within this many hours of the scene's newest detection form the 'front'."""
+
+
+GROWTH_SCALE_M = 5000.0
+"""Growth displacement (centroid shift over the lookback) at which the growth signal saturates."""
+
+
+def growth_vector(inputs: SceneInputs) -> tuple[float, float]:
+    """Recent fire-growth direction (east, north) scaled to [0, 1] by displacement: centroid
+    of the newest detection window minus centroid of the older windows of ``fire_progression``
+    (same construction as TRAJECTORY_FEATURES' growth terms). (0, 0) without the layer or
+    without both recent and older detections. Admissible: built from detections <= as_of."""
+    lay = inputs.get(PROGRESSION_LAYER)
+    if lay is None:
+        return 0.0, 0.0
+    names = [b.name for b in lay.meta.bands]
+    windows = [i for i, n in enumerate(names) if n.startswith("detected_")]
+    if len(windows) < 2:
+        return 0.0, 0.0
+    recent = (lay.data[windows[0]] > 0.5) & lay.valid[windows[0]]
+    older = np.any(lay.data[windows[1:]] > 0.5, axis=0)
+    if not recent.any() or not older.any():
+        return 0.0, 0.0
+    res = inputs.spec.grid.resolution_m
+    rr, cc = np.nonzero(recent)
+    ro, co = np.nonzero(older)
+    gx = float(cc.mean() - co.mean()) * res
+    gy = -float(rr.mean() - ro.mean()) * res
+    g = float(np.hypot(gx, gy))
+    if g <= res:
+        return 0.0, 0.0
+    k = min(g / GROWTH_SCALE_M, 1.0) / g
+    return gx * k, gy * k
+
+
+def trajectory_features(
+    inputs: SceneInputs, burning: np.ndarray, near_1p5km: np.ndarray
+) -> list[np.ndarray]:
+    """TRAJECTORY_FEATURES from the scene's fire_progression layer (must be present)."""
+    lay = inputs.get(PROGRESSION_LAYER)
+    if lay is None:
+        raise KeyError(
+            f"scene {inputs.spec.scene_id} lacks '{PROGRESSION_LAYER}' "
+            "(add it with `python -m wildfire.data add-layers`)"
+        )
+    names = [b.name for b in lay.meta.bands]
+    windows = [i for i, n in enumerate(names) if n.startswith("detected_")]
+    if len(windows) < 2:
+        raise ValueError(f"{PROGRESSION_LAYER} needs >= 2 detection windows, has {names}")
+
+    def band(name: str) -> np.ndarray:
+        return lay.data[names.index(name)].astype(np.float32)
+
+    res = inputs.spec.grid.resolution_m
+    shape = burning.shape
+    recent = lay.data[windows[0]] > 0.5
+    prev = lay.data[windows[1]] > 0.5
+    older = np.any(lay.data[windows[1:]] > 0.5, axis=0)
+    never = band("no_detection_in_lookback") > 0.5
+    last_h = band("hours_since_last_detection")
+    first_h = band("hours_since_first_detection")
+    lookback = float(np.max(first_h)) if first_h.size else 72.0
+
+    # Front: the newest overpass(es).
+    if (~never).any():
+        newest = float(last_h[~never].min())
+        front = ~never & (last_h <= newest + FRONT_SLACK_H)
+        fd = ndimage.distance_transform_edt(~front) * res / 1000.0
+        front_near = np.exp(-fd / 1.0).astype(np.float32)
+    else:
+        front_near = np.zeros(shape, np.float32)
+
+    # Growth direction: centroid of the recent detections minus centroid of the older ones.
+    gx = gy = 0.0
+    if recent.any() and older.any():
+        rr, cc = np.nonzero(recent)
+        ro, co = np.nonzero(older)
+        gx = float(cc.mean() - co.mean()) * res  # east, m
+        gy = -float(rr.mean() - ro.mean()) * res  # north, m
+    gnorm = float(np.hypot(gx, gy))
+    dist_km, east, north = fire_geometry(burning, res)
+    if gnorm > res:
+        safe_d = np.maximum(dist_km * 1000.0, 1e-6)
+        gcos = np.where(dist_km > 0, (east * gx + north * gy) / gnorm / safe_d, 0.0)
+    else:
+        gcos = np.zeros(shape)
+    km2 = res * res / 1e6
+    log_growth = np.log1p(recent.sum() * km2) - np.log1p(prev.sum() * km2)
+    return [
+        front_near,
+        gcos.astype(np.float32),
+        (gcos * min(gnorm / 5000.0, 1.0) * near_1p5km).astype(np.float32),
+        np.full(shape, log_growth, np.float32),
+        np.where(never, 0.0, np.exp(-last_h / 24.0)).astype(np.float32),
+        (older & ~recent).astype(np.float32),
+        np.where(never, 1.0, first_h / max(lookback, 1.0)).astype(np.float32),
+    ]
+
 
 @dataclass(frozen=True)
 class SceneWind:
@@ -150,10 +261,11 @@ def fire_geometry(burning: np.ndarray, res_m: float) -> tuple[np.ndarray, np.nda
 
 
 def spread_features(
-    inputs: SceneInputs, physics: np.ndarray | None = None
+    inputs: SceneInputs, physics: np.ndarray | None = None, trajectory: bool = False
 ) -> tuple[np.ndarray, tuple[str, ...]]:
     """(F, H, W) float32 feature stack and its names. ``physics``: optional (H, W) 0/1 map
-    of a physics forecast for the same scene (admissible: built from inputs only)."""
+    of a physics forecast for the same scene (admissible: built from inputs only).
+    ``trajectory``: append TRAJECTORY_FEATURES (needs the fire_progression layer)."""
     res = inputs.spec.grid.resolution_m
     burning, _ = current_fire(inputs)
     dist_km, east, north = fire_geometry(burning, res)
@@ -233,6 +345,9 @@ def spread_features(
         )
         feats += [pb.astype(np.float32), np.exp(-pd / 1.0).astype(np.float32)]
         names = (*names, *PHYSICS_FEATURES)
+    if trajectory:
+        feats += trajectory_features(inputs, burning, near[1.5])
+        names = (*names, *TRAJECTORY_FEATURES)
     x = np.stack(feats).astype(np.float32)
     if not np.all(np.isfinite(x)):
         bad = [n for n, f in zip(names, x, strict=True) if not np.all(np.isfinite(f))]

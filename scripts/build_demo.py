@@ -156,6 +156,7 @@ def export_sim(scene: WildfireScene, ca_params: dict[str, Any], path: Path) -> d
         "scale_a": SIM_SCALE_A,
         "scale_s": SIM_SCALE_S,
         "wind": [[round(float(u), 3), round(float(v), 3)] for u, v in wind],
+        "growth": [round(float(g), 5) for g in st.growth],  # ours_ca v2 drift (0, 0) for v1
     }
 
 
@@ -252,7 +253,14 @@ def build(out: Path, overwrite: bool) -> Path:
 
     ours: dict[str, dict[str, Any]] = {}
     for split in SPLITS:
-        run_json = DATA / "runs" / split / "ours_ca" / "run.json"
+        run_json = next(  # v2 (review 2026-11-19) when trained, else v1
+            (
+                DATA / "runs" / split / r / "run.json"
+                for r in ("ours_ca_v2", "ours_ca")
+                if (DATA / "runs" / split / r / "run.json").exists()
+            ),
+            DATA / "runs" / split / "ours_ca" / "run.json",
+        )
         if run_json.exists():
             run = json.loads(run_json.read_text())
             ours[split] = {

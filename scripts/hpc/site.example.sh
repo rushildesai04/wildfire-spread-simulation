@@ -4,11 +4,15 @@
 # sbatch reads SBATCH_* input environment variables as defaults for the matching options,
 # so the job scripts stay cluster-neutral.
 
-# Slurm account (NYU Torch requires one; list yours with `sacctmgr show assoc user=$USER`).
-export SBATCH_ACCOUNT=""
+# Slurm account. Fall 2026 course (CSCI-GA 2271) on HPC Cloud Bursting: every student has
+# csci_ga_2271-2026fa (300 GPU h). Do NOT use the Torch cluster for coursework.
+# List yours with `sacctmgr show assoc user=$USER`.
+export SBATCH_ACCOUNT="csci_ga_2271-2026fa"
 # Required on the NYU cloud-burst cluster (CPU, e.g. n2c48m24); pass the GPU partition
 # (e.g. g2-standard-12) on the command line for train.sbatch.
-# export SBATCH_PARTITION=""
+# Course partitions: n2c48m24 (CPU), g2-standard-12 (1x L4), g2-standard-24 (2x L4),
+# c12m85-a100-1 (1x A100 40 GB), c24m170-a100-2 (2x A100), interactive.
+export SBATCH_PARTITION="n2c48m24"
 
 # Environment modules loaded by every job (find names with `module avail gcc openmpi`).
 # Needed for building and running ELMFIRE (mpifort + MPI runtime) and FARSITE (g++, make).

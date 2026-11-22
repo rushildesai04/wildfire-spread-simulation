@@ -1,0 +1,23 @@
+# fusion + spread-aligned training (review 2026-11-19 M1). Control: fusion (train_fusion.yaml).
+horizon_h: 24
+epochs: 30
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2
+seed: 0
+device: auto
+architecture: fusion
+modality_dropout: 0.2
+# Spread-aligned training (review 2026-11-19, M1; train.py opt-in fields):
+current_fire_weight: 0.1   # cells burning at as_of barely count: the loss targets spread
+loss: focal
+focal_gamma: 2.0
+sampling: front            # half the patches centred within 2 km of the current fire
+front_fraction: 0.5
+front_radius_m: 2000.0
+select_metric: new_ap      # keep the epoch with the best validation new-burn AP

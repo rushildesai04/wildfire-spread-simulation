@@ -1,0 +1,17 @@
+# fusion_traj: identical to train_fusion.yaml; the comparison changes only the tensor spec
+# (tensor_engineered_traj.yaml adds fire_progression to the fire modality). Opt-in via
+# scripts/run_experiment.py --with-models fusion_traj.
+horizon_h: 24
+epochs: 30
+patch_size: 128
+patches_per_epoch: 256
+batch_size: 8
+lr: 0.001
+weight_decay: 0.0001
+unet_base: 32
+unet_depth: 3
+val_fire_fraction: 0.2
+seed: 0
+device: auto
+architecture: fusion
+modality_dropout: 0.2

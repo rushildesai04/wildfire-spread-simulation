@@ -29,6 +29,13 @@ class LearnedSceneModel:
     family: ModelFamily = ModelFamily.LEARNED
     drop: tuple[str, ...] = ()
     """Fusion only: modalities hidden at inference (ablation without retraining)."""
+    calibrated: bool = False
+    """Opt-in: threshold predictions at the run's validation-tuned ``threshold.json``
+    (``learned/calibrate.py``) via ``params["decision_threshold"]``; default: 0.5."""
+    feature_root: Path | None = None
+    """Data root holding extra features (Prithvi/JEPA tokens); default: the run's own
+    ``feature_root`` (where it was trained). Set it when the run directory was copied."""
+    decision_threshold: float | None = field(default=None, init=False)
     _net: torch.nn.Module | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -44,6 +51,8 @@ class LearnedSceneModel:
         self.multiple = required_multiple(self.architecture, cfg["unet_depth"])
         weights = (self.run_dir / "model.pt").read_bytes()
         self.version = hashlib.sha256(weights).hexdigest()[:12]
+        self.weights_version = self.version
+        """Hash of model.pt alone (``version`` gains -drop/-cal suffixes)."""
         layout_d = self.run.get("modality_layout")
         net = build_network(
             self.architecture,
@@ -51,6 +60,7 @@ class LearnedSceneModel:
             cfg["unet_base"],
             cfg["unet_depth"],
             ModalityLayout.from_dict(layout_d) if layout_d else None,
+            fusion_op=cfg.get("fusion_op", "softmax"),  # absent in runs before 2026-11-19
         )
         net.load_state_dict(
             torch.load(self.run_dir / "model.pt", map_location="cpu", weights_only=True)
@@ -59,13 +69,40 @@ class LearnedSceneModel:
         if self.drop:
             if self.architecture != "fusion":
                 raise ValueError("drop (modality ablation) needs a fusion model")
-            layout = self.run["modality_layout"]["names"]
+            layout = list(self.run["modality_layout"]["names"])
+            if self.run["modality_layout"].get("weather"):
+                layout.append("weather")  # FiLM conditioning can be hidden too (review F3)
             unknown = set(self.drop) - set(layout)
             if unknown:
                 raise ValueError(f"cannot drop {sorted(unknown)}; modalities are {layout}")
             self.version = f"{self.version}-drop-{'-'.join(sorted(self.drop))}"
+        if self.calibrated:
+            from wildfire.modeling.learned.calibrate import load_threshold
+
+            self.decision_threshold = load_threshold(self.run_dir, self.version)
+            self.version = f"{self.version}-cal"
         if self.name == "learned":
             self.name = f"learned_{self.architecture}"
+
+    def from_stored(self, pred: SpatialPrediction) -> SpatialPrediction:
+        """This model's prediction from a stored prediction of the SAME weights (any name):
+        identical values, this model's name/version/threshold. Saves re-running inference
+        for the calibrated variant of an already predicted run."""
+        stored = pred.meta.model_version.split("-", 1)[0]
+        if stored != self.weights_version or pred.meta.params.get("drop"):
+            raise ValueError(
+                f"stored prediction {pred.meta.model_name} ({pred.meta.model_version}) is not "
+                f"from {self.run_dir} ({self.weights_version}) without dropped modalities"
+            )
+        if self.drop:
+            raise ValueError("from_stored does not apply to modality ablations")
+        params = {k: v for k, v in pred.meta.params.items() if k != "decision_threshold"}
+        if self.decision_threshold is not None:
+            params["decision_threshold"] = self.decision_threshold
+        meta = pred.meta.model_copy(
+            update={"model_name": self.name, "model_version": self.version, "params": params}
+        )
+        return SpatialPrediction(meta=meta, values=pred.values)
 
     def predict(self, inputs: SceneInputs, horizon_h: float) -> SpatialPrediction:
         if horizon_h != self.horizon_h:
@@ -82,7 +119,11 @@ class LearnedSceneModel:
         ]
         if specs:
             ex, names = extra_channels(
-                specs, inputs.spec.scene_id, Path(self.run["feature_root"]), horizon_h, self.pca
+                specs,
+                inputs.spec.scene_id,
+                Path(self.feature_root or self.run["feature_root"]),
+                horizon_h,
+                self.pca,
             )
             if names != self.run["extra_channels"]:
                 raise ValueError("extra feature channels differ from the trained model's")
@@ -105,6 +146,11 @@ class LearnedSceneModel:
                     "run_dir": self.run_dir.name,
                     "architecture": self.architecture,
                     **({"drop": list(self.drop)} if self.drop else {}),
+                    **(
+                        {"decision_threshold": self.decision_threshold}
+                        if self.decision_threshold is not None
+                        else {}
+                    ),
                 },
             ),
             values=np.clip(prob, 0.0, 1.0).astype(np.float32),

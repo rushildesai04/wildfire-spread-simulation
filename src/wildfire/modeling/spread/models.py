@@ -29,6 +29,7 @@ from wildfire.core.prediction import ModelFamily, PredictionKind, PredictionMeta
 from wildfire.core.scene import SceneInputs
 from wildfire.modeling.spread.features import (
     FIRE_LAYER,
+    PROGRESSION_LAYER,
     current_fire,
     scene_wind,
     spread_features,
@@ -160,6 +161,7 @@ class SpreadLogisticModel(_FittedRun):
         self.intercept = float(p["intercept"])
         self.threshold = float(p["decision_threshold"])
         self.physics_model: str | None = p.get("physics_model")
+        self.trajectory: bool = bool(p.get("trajectory", False))
         self.root = Path(self.run["data_root"])
         if self.physics_model:
             self.family = ModelFamily.HYBRID
@@ -170,7 +172,7 @@ class SpreadLogisticModel(_FittedRun):
             if self.physics_model
             else None
         )
-        x, names = spread_features(inputs, phys)
+        x, names = spread_features(inputs, phys, self.trajectory)
         if names != self.names:
             raise ValueError(f"{self.name}: feature layout differs from the fitted model's")
         z = np.tensordot(self.coef / self.std, x.astype(np.float64), axes=1)
@@ -182,10 +184,12 @@ class SpreadLogisticModel(_FittedRun):
         prob = self.probability(inputs, horizon_h)
         _, fire_valid = current_fire(inputs)
         prob[~fire_valid] = np.nan
-        used = (*LOGISTIC_INPUTS,)
+        used = (*LOGISTIC_INPUTS, *((PROGRESSION_LAYER,) if self.trajectory else ()))
         params: dict[str, Any] = {"decision_threshold": self.threshold}
         if self.physics_model:
             params["physics_model"] = self.physics_model
+        if self.trajectory:
+            params["trajectory"] = True
         meta = self._meta(inputs, horizon_h, PredictionKind.PROBABILITY, used, self.family, params)
         return SpatialPrediction(meta=meta, values=np.clip(prob, 0.0, 1.0).astype(np.float32))
 

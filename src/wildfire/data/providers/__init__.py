@@ -10,6 +10,7 @@ from wildfire.data.http import HttpClient
 from wildfire.data.providers.base import LayerRequest, LayerUnavailable, Provider
 from wildfire.data.providers.copernicus_dem import CopernicusDemEarthSearch
 from wildfire.data.providers.fire_history import NifcFireHistory
+from wildfire.data.providers.fire_progression import FireProgression
 from wildfire.data.providers.firms import Firms
 from wildfire.data.providers.goes_fdc import GoesFdc
 from wildfire.data.providers.gridmet import Gridmet
@@ -29,6 +30,7 @@ PROVIDERS: dict[str, type[Provider[Any, Any]]] = {
         Sentinel2EarthSearch,
         CopernicusDemEarthSearch,
         Firms,
+        FireProgression,
         LocalRaster,
         Gridmet,
         NifcFireHistory,

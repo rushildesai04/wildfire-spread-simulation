@@ -74,6 +74,18 @@ log = logging.getLogger(__name__)
 SOURCE_FILE = "source.json"
 
 
+TEMPORAL_DEFAULTS: dict[str, object] = {
+    "objective": "masked",
+    "fire_modality": "fire",
+    "current_fire_channel": "active_fire",
+    "temporal_front_fraction": 0.5,
+    "horizon_h": 24.0,
+    "extra_buffer_km": 20.0,
+    "vicreg_weight": 0.0,
+}
+"""Opt-in fields added 2026-11-19 and their defaults (previous behaviour)."""
+
+
 class JEPAConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -103,6 +115,28 @@ class JEPAConfig(BaseModel):
     token: mean over all hidden tokens (modalities weighted by how many tokens they have)."""
     val_fire_fraction: float = Field(default=0.2, ge=0, lt=1)
     """Must match the downstream TrainConfig so pretraining never sees its validation fires."""
+    # --- Temporal (future-latent) objective, opt-in (review 2026-11-19 M3). The masked
+    # objective predicts hidden tokens of the SAME snapshot, so it can only learn land cover;
+    # dynamics need a future target (Qu et al., arXiv 2603.13227; V-JEPA 2-AC, 2506.09985).
+    objective: Literal["masked", "temporal", "both"] = "masked"
+    """masked: I-JEPA on one snapshot (previous behaviour). temporal: from the scene at as_of
+    (forecast weather included, the "action"), predict the target-encoder embeddings of the
+    fire tokens of the NEXT-DAY state (current fire replaced by the observed next-24 h fire).
+    both: sum of the two losses. Temporal targets come from FIT scenes only."""
+    fire_modality: str = "fire"
+    """Token modality whose current-fire channel is swapped for the future fire."""
+    current_fire_channel: str = "active_fire"
+    """Channel-name prefix of the current fire mask inside ``fire_modality``."""
+    temporal_front_fraction: float = Field(default=0.5, ge=0, le=1)
+    """Share of crops centred on a burning cell (now or next day), so fire tokens are not
+    almost always empty."""
+    horizon_h: float = Field(default=24.0, gt=0)
+    """temporal: horizon of the next-day fire target (the downstream task's horizon)."""
+    extra_buffer_km: float = Field(default=20.0, ge=0)
+    """Extra (unlabeled-pool) scenes closer than this to any val/test scene are refused."""
+    vicreg_weight: float = Field(default=0.0, ge=0)
+    """Anti-collapse regulariser on context-encoder outputs (VICReg variance + covariance,
+    Bardes et al. 2022, 25:1 as in the paper); 0 = off (previous behaviour)."""
     seed: int = 0
     device: Literal["cpu", "mps", "cuda", "auto"] = "cpu"
 
@@ -235,6 +269,23 @@ class JEPAPredictor(nn.Module):
         h = self.blocks(h, src_key_padding_mask=_attend_mask(context | target))
         return self.out(self.norm(h))
 
+    def forward_queries(
+        self,
+        z: torch.Tensor,
+        context: torch.Tensor,
+        query_embed: torch.Tensor,
+        query_valid: torch.Tensor,
+    ) -> torch.Tensor:
+        """Temporal objective: context outputs ``z`` (B, T, D) attend together with appended
+        query tokens (one per slot in ``query_embed`` (Q, D)), so a slot can be context (now)
+        and target (next day) at once. Returns predictions (B, Q, D)."""
+        b = z.shape[0]
+        q = (self.mask_token + self.query(query_embed))[None].expand(b, -1, -1)
+        h = torch.cat([self.inp(z), q], dim=1)
+        keep = torch.cat([context, query_valid], dim=1)
+        h = self.blocks(h, src_key_padding_mask=_attend_mask(keep))
+        return self.out(self.norm(h[:, z.shape[1] :]))
+
 
 def sample_masks(
     valid: np.ndarray, cfg: JEPAConfig, rng: np.random.Generator
@@ -308,6 +359,65 @@ def embedding_rank(z: np.ndarray, variance: float = 0.99) -> dict[str, float | i
     }
 
 
+def vicreg_terms(z: torch.Tensor, max_tokens: int = 4096) -> torch.Tensor:
+    """VICReg variance + covariance penalty (Bardes et al. 2022) on token embeddings (N, D):
+    hinge on per-dimension std below 1, plus off-diagonal covariance, weighted 25:1."""
+    if len(z) > max_tokens:
+        z = z[torch.randperm(len(z), device=z.device)[:max_tokens]]
+    if len(z) < 2:
+        return z.sum() * 0.0
+    z = z - z.mean(dim=0)
+    std = torch.sqrt(z.var(dim=0) + 1e-4)
+    var = F.relu(1.0 - std).mean()
+    cov = (z.T @ z) / (len(z) - 1)
+    off = cov - torch.diag(torch.diag(cov))
+    return 25.0 * var + (off**2).sum() / z.shape[1]
+
+
+def _paired_crops(
+    now: list[np.ndarray],
+    future: list[np.ndarray],
+    fire_cells: list[np.ndarray],
+    n: int,
+    size: int,
+    front_fraction: float,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Same windows from the as_of stacks and their next-day counterparts; with probability
+    ``front_fraction`` a window is centred on a cell burning now or next day."""
+    c = now[0].shape[0]
+    a = np.zeros((n, c, size, size), np.float32)
+    b = np.zeros((n, c, size, size), np.float32)
+    for k in range(n):
+        i = int(rng.integers(len(now)))
+        h, w = now[i].shape[-2:]
+        ph, pw = min(size, h), min(size, w)
+        cells = fire_cells[i]
+        if len(cells) and rng.random() < front_fraction:
+            cr, cc = divmod(int(cells[int(rng.integers(len(cells)))]), w)
+            r = int(np.clip(cr - ph // 2, 0, h - ph))
+            col = int(np.clip(cc - pw // 2, 0, w - pw))
+        else:
+            r, col = int(rng.integers(h - ph + 1)), int(rng.integers(w - pw + 1))
+        a[k, :, :ph, :pw] = now[i][:, r : r + ph, col : col + pw]
+        b[k, :, :ph, :pw] = future[i][:, r : r + ph, col : col + pw]
+    return a, b
+
+
+def future_stack(
+    x_raw: np.ndarray, names: Sequence[str], future_fire: np.ndarray, channel_prefix: str
+) -> np.ndarray:
+    """Copy of an UNnormalised (C, H, W) stack whose current-fire channel(s) hold the
+    next-day fire mask instead (validity channels untouched)."""
+    idx = [i for i, n in enumerate(names) if n.startswith(channel_prefix) and "__valid__" not in n]
+    if not idx:
+        raise ValueError(f"no channel starting with {channel_prefix!r} in {list(names)[:8]}...")
+    out = x_raw.copy()
+    for i in idx:
+        out[i] = future_fire.astype(out.dtype)
+    return out
+
+
 def _random_crops(
     stacks: list[np.ndarray], n: int, size: int, rng: np.random.Generator
 ) -> np.ndarray:
@@ -346,6 +456,40 @@ def _fit_entries(
     return fit, val, test_ids
 
 
+def _temporal_step(
+    encoder: JEPAEncoder,
+    target_enc: JEPAEncoder,
+    predictor: JEPAPredictor,
+    x: torch.Tensor,
+    fcrops: np.ndarray,
+    i: int,
+    cfg: JEPAConfig,
+    fire_mod: int,
+    m: int,
+    gh: int,
+    gw: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Future-latent loss for one batch: the context encoder sees the scene at as_of (all
+    valid tokens; forecast weather enters through FiLM), the predictor queries every fire-token
+    slot and regresses the target encoder's embedding of the NEXT-DAY fire tokens."""
+    device = x.device
+    xf = torch.from_numpy(fcrops[i : i + len(x)]).to(device)
+    tok, valid = encoder.tokens(x)
+    z = encoder.encode(tok, valid)
+    with torch.no_grad():
+        ftok, fvalid = target_enc.tokens(xf)
+        zt = F.layer_norm(target_enc.encode(ftok, fvalid), (cfg.dim,))
+    n = gh * gw
+    slots = encoder.tokenizer.embedding(gh, gw, device)[fire_mod * n : (fire_mod + 1) * n]
+    qvalid = fvalid.reshape(len(x), m, n)[:, fire_mod]
+    pred = predictor.forward_queries(z, valid, slots, qvalid)
+    target = zt.reshape(len(x), m, n, -1)[:, fire_mod]
+    per_token = F.smooth_l1_loss(pred, target, reduction="none").mean(dim=-1)
+    sel = qvalid.float()
+    loss = (per_token * sel).sum() / sel.sum().clamp(min=1)
+    return loss, zt, fvalid
+
+
 def _lr_at(step: int, total: int, cfg: JEPAConfig) -> float:
     warm = int(cfg.warmup_fraction * total)
     if step < warm:
@@ -361,14 +505,53 @@ def pretrain(
     spec: TensorSpec,
     cfg: JEPAConfig,
     out_dir: Path,
+    extra_index: Path | None = None,
 ) -> Path:
     """Pretrain the JEPA encoder; scene stacks are memory-mapped from ``out_dir/.cache``
-    (deleted afterwards), identical to holding them in RAM."""
+    (deleted afterwards), identical to holding them in RAM.
+
+    ``extra_index``: an additional pool of scenes (e.g. the 2020-2024 scale-up pull) used for
+    pretraining only. Refused if it contains any val/test scene or fire, or a scene within
+    ``extra_buffer_km`` of one (review 2026-11-19 M4: self-supervision pays off only when the
+    unlabeled pool is much larger than the labelled set)."""
     cache = TensorCache(Path(out_dir) / ".cache")
     try:
-        return _pretrain(index_path, data_root, split_path, spec, cfg, Path(out_dir), cache)
+        return _pretrain(
+            index_path, data_root, split_path, spec, cfg, Path(out_dir), cache, extra_index
+        )
     finally:
         cache.close()
+
+
+def _box_km(a: Sequence[float], b: Sequence[float]) -> float:
+    """Distance between two lon/lat boxes (west, south, east, north) in km (0 if they
+    overlap); equirectangular, accurate to a few % at these scales."""
+    lat = math.radians((a[1] + a[3] + b[1] + b[3]) / 4)
+    dx = max(0.0, max(a[0], b[0]) - min(a[2], b[2])) * 111.32 * math.cos(lat)
+    dy = max(0.0, max(a[1], b[1]) - min(a[3], b[3])) * 110.57
+    return math.hypot(dx, dy)
+
+
+def _extra_entries(
+    extra_index: Path, held_out: Sequence[DatasetEntry], held_fires: set[str], buffer_km: float
+) -> list[DatasetEntry]:
+    extra = read_index(extra_index)
+    held_ids = {e.scene_id for e in held_out}
+    bad = [e.scene_id for e in extra if e.scene_id in held_ids or e.fire_id in held_fires]
+    if bad:
+        raise LeakageError(f"extra pretraining pool holds val/test scenes or fires: {bad[:5]}")
+    boxes = [e.lonlat_bounds for e in held_out if e.lonlat_bounds is not None]
+    near = [
+        e.scene_id
+        for e in extra
+        if e.lonlat_bounds is None or any(_box_km(e.lonlat_bounds, b) < buffer_km for b in boxes)
+    ]
+    if near:
+        raise LeakageError(
+            f"extra pretraining scenes within {buffer_km} km of a val/test scene (or without "
+            f"bounds): {near[:5]} ({len(near)} total); filter the pool first"
+        )
+    return extra
 
 
 def _pretrain(
@@ -379,12 +562,23 @@ def _pretrain(
     cfg: JEPAConfig,
     out_dir: Path,
     cache: TensorCache,
+    extra_index: Path | None = None,
 ) -> Path:
     set_global_seed(cfg.seed)
     torch.manual_seed(cfg.seed)
     fit_entries, val_entries, test_ids = _fit_entries(
         index_path, split_path, cfg.val_fire_fraction, cfg.seed
     )
+    extra_ids: list[str] = []
+    if extra_index is not None:
+        by_id = {e.scene_id: e for e in read_index(index_path, only_ok=False)}
+        held = [*val_entries, *(by_id[i] for i in test_ids if i in by_id)]
+        extra = _extra_entries(extra_index, held, {e.fire_id for e in held}, cfg.extra_buffer_km)
+        known = {e.scene_id for e in fit_entries}
+        extra = [e for e in extra if e.scene_id not in known]
+        extra_ids = [e.scene_id for e in extra]
+        fit_entries = [*fit_entries, *extra]
+        log.info("jepa pretrain: +%d scene(s) from the extra pool %s", len(extra), extra_index)
     log.info(
         "jepa pretrain: %d fit scene(s) / %d fire(s); excluded %d val + %d test scene(s)",
         len(fit_entries),
@@ -401,11 +595,33 @@ def _pretrain(
     norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
     names = norm.names
     stacks: list[np.ndarray] = []
-    for t in raw():  # second pass: normalise, then keep only a memmap of each stack
+    futures: list[np.ndarray] = []
+    fire_cells: list[np.ndarray] = []
+    temporal = cfg.objective in ("temporal", "both")
+    for e in fit_entries:  # second pass: normalise, then keep only a memmap of each stack
+        scene = load_scene(data_root / e.scene_dir)
+        t = stack_inputs(scene.inputs(), spec)
         arr = norm.apply(t.x, names)
         arr[~t.valid] = spec.fill_value
         stacks.append(cache.put(t.scene_id, arr))
+        if temporal:
+            # Next-day state of a FIT scene (its training label); never val/test.
+            next_day = scene.target_for_horizon(cfg.horizon_h)
+            fut_fire = next_day.data[0].astype(bool) & next_day.valid[0]
+            fut = norm.apply(future_stack(t.x, names, fut_fire, cfg.current_fire_channel), names)
+            fut[~t.valid] = spec.fill_value
+            futures.append(cache.put(f"{t.scene_id}__future", fut))
+            cur = scene.inputs().get(cfg.current_fire_channel)
+            now_fire = (
+                cur.data[0].astype(bool) & cur.valid[0] if cur is not None else fut_fire * False
+            )
+            fire_cells.append(np.flatnonzero(now_fire | fut_fire))
     layout = ModalityLayout.from_spec(spec, names)
+    fire_mod = (
+        list(layout.names).index(cfg.fire_modality) if cfg.fire_modality in layout.names else -1
+    )
+    if temporal and fire_mod < 0:
+        raise ValueError(f"temporal objective needs a {cfg.fire_modality!r} token modality")
 
     device = _device(cfg.device)
     encoder = JEPAEncoder(layout, cfg).to(device)
@@ -424,8 +640,12 @@ def _pretrain(
     step = 0
     elapsed = 0.0
     ema = cfg.ema_start
+    cfg_fp = cfg.model_dump(mode="json")
+    for key, default in TEMPORAL_DEFAULTS.items():  # fields added 2026-11-19: at their
+        if cfg_fp.get(key) == default:  # defaults they stay out, so runs from before resume
+            del cfg_fp[key]
     fp = fingerprint(
-        cfg.model_dump(mode="json"),
+        cfg_fp,
         spec.model_dump(mode="json"),
         [e.scene_id for e in fit_entries],
         sorted(test_ids),
@@ -444,12 +664,46 @@ def _pretrain(
     for epoch in range(start, cfg.epochs + 1):
         encoder.train()
         predictor.train()
-        crops = _random_crops(stacks, cfg.crops_per_epoch, cfg.crop, rng)
+        if temporal:
+            crops, fcrops = _paired_crops(
+                stacks,
+                futures,
+                fire_cells,
+                cfg.crops_per_epoch,
+                cfg.crop,
+                cfg.temporal_front_fraction,
+                rng,
+            )
+        else:
+            crops = _random_crops(stacks, cfg.crops_per_epoch, cfg.crop, rng)
+        t_losses: list[float] = []
         losses: list[float] = []
         spreads: list[float] = []
         mod_losses: list[np.ndarray] = []
         for i in range(0, len(crops), cfg.batch_size):
             x = torch.from_numpy(crops[i : i + cfg.batch_size]).to(device)
+            if cfg.objective == "temporal":
+                loss_t, zt, tvalid = _temporal_step(
+                    encoder, target_enc, predictor, x, fcrops, i, cfg, fire_mod, m, gh, gw
+                )
+                if cfg.vicreg_weight > 0:
+                    tok_c, val_c = encoder.tokens(x)
+                    zc = encoder.encode(tok_c, val_c)
+                    loss_t = loss_t + cfg.vicreg_weight * vicreg_terms(zc[val_c])
+                for g in opt.param_groups:
+                    g["lr"] = _lr_at(step, total, cfg)
+                ema = cfg.ema_start + (1.0 - cfg.ema_start) * step / max(1, total - 1)
+                step += 1
+                opt.zero_grad()
+                loss_t.backward()
+                opt.step()
+                with torch.no_grad():
+                    for pt, pc in zip(target_enc.parameters(), encoder.parameters(), strict=True):
+                        pt.mul_(ema).add_(pc.detach(), alpha=1 - ema)
+                    spreads.append(float(zt[tvalid].std(dim=0).mean().cpu()))
+                losses.append(float(loss_t.detach().cpu()))
+                t_losses.append(losses[-1])
+                continue
             tok, valid = encoder.tokens(x)
             ctx_np, tgt_np = sample_masks(valid.reshape(-1, m, gh, gw).cpu().numpy(), cfg, rng)
             ctx = torch.from_numpy(ctx_np.reshape(len(x), -1)).to(device)
@@ -471,6 +725,14 @@ def _pretrain(
                 pred, zt, tgt & usable[:, None], m, cfg.loss_balance
             )
             mod_losses.append(per_mod.cpu().numpy())
+            if cfg.objective == "both":
+                loss_t, _, _ = _temporal_step(
+                    encoder, target_enc, predictor, x, fcrops, i, cfg, fire_mod, m, gh, gw
+                )
+                loss = loss + loss_t
+                t_losses.append(float(loss_t.detach().cpu()))
+            if cfg.vicreg_weight > 0:
+                loss = loss + cfg.vicreg_weight * vicreg_terms(z[ctx])
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -486,6 +748,8 @@ def _pretrain(
             "target_std": float(np.mean(spreads)) if spreads else float("nan"),
             "ema": ema,
         }
+        if t_losses:
+            rec["loss_temporal"] = float(np.mean(t_losses))
         if mod_losses:
             per_epoch = np.nanmean(np.stack(mod_losses), axis=0)  # NaN: never hidden this epoch
             rec.update(
@@ -514,6 +778,7 @@ def _pretrain(
         "token_modalities": list(layout.names),
         "film_channels": [names[i] for i in layout.weather],
         "pretrain_scenes": [e.scene_id for e in fit_entries],
+        "extra_pool_scenes": extra_ids,
         "val_scenes_excluded": [e.scene_id for e in val_entries],
         "test_scenes_excluded": sorted(test_ids),
         "split_file": str(split_path),
