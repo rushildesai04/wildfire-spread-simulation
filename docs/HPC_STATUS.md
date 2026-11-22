@@ -74,9 +74,10 @@ physics predictions are kept and reused. Job chain (ids in `data/logs/rerun70_jo
    which lost its node after 56 min (region at 30 of 50). 2026-11-18/19: two L4 boot failures
    (36595, 36610; the A100 queue was ~28 h then), then 37042 (A100) lost its node after 27 min
    (region 31 of 50); 37222 was cancelled by the system before starting (2026-11-20);
-   resumed as 39403 (A100, now with `--requeue`, see Cluster reliability).
-4. 39404 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 39403).
-5. 39405 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 39403).
+   resumed as 39403 (A100, `--requeue`), which never started (1x A100 partition drained);
+   moved 2026-11-22 to 39719, GPU 0 of a 2x A100 pair job (see "2x A100 pair jobs" below).
+4. 39723 `evaluate.sbatch` STEPS="evaluate report" (CPU, afterok 39719).
+5. 39724 `evaluate.sbatch` STEPS="ablate" (CPU, afterok 39719).
 
 Every step is resumable: if a node dies, resubmit the same command (without the
 dependency) and later jobs with a new dependency.
@@ -102,27 +103,42 @@ rebuilt by 36417; `check_dataset.py` now passes (all parts complete).
 
 Chain v7 (ids also in `data/logs/rerun70_jobs.txt`), each afterok on the previous step:
 
-1. 39406 `check_dataset.py && archive_experiment.sh 70fires` (afterok on the 70-fire 39404/39405).
-2. 39407 `physics.sbatch`: merge, splits, predictions.
-3. 39408 train (`features train spread`) and 39409 JEPA, A100, seeds 0-4, scale overrides.
-4. 39410 evaluate + report, 39411 ablate, 39412 JEPA probe (CPU).
+1. 39725 `check_dataset.py && archive_experiment.sh 70fires` (afterok on the 70-fire 39723/39724).
+2. 39726 `physics.sbatch`: merge, splits, predictions.
+3. 39727 pair job: train (`features train spread`) on GPU 0 and JEPA on GPU 1, seeds 0-4, scale
+   overrides (was 39408/39409).
+4. 39728 evaluate + report, 39729 ablate, 39730 JEPA probe (CPU).
 
 Exploration (worktree `/scratch/am16489/wildfire-explore`, branch
 `feature/explore-trajectory-calibration`, local commits; report in its
 `data/logs/claude_job/REPORT.md`, results `docs/EXPLORE_2026-11.md`): GPU run of `unet_traj` /
-`fusion_traj` 39413 (A100, `--requeue`; 3 of 20 runs done by earlier attempts), then CPU
-evaluation 39414 (fire) / 39415 (year).
+`fusion_traj` (was 39413; now 39719 GPU 1, followed there by `ours_ca_v2`), then CPU
+evaluation 39731 (fire) / 39732 (year).
 
 Review experiments (`docs/REVIEW_2026-11-19_JEPA_FUSION.md`, merged from `main` 2026-11-22),
 run in the explore worktree (fast-forwarded to `main`) on its 70-fire data so the scale-up
 chain's archive/rebuild of the main checkout's data cannot interfere. Submitted with
 `SPLITS="fire year" GPU_PARTITION=c12m85-a100-1 bash scripts/hpc/submit_review_jobs.sh`
 (ids in the worktree's `data/logs/review_jobs.txt`; est. 8-12 GPU-h):
-train 39526 (fire) / 39527 (year) `unet_spread fusion_spread fusion_gated fusion_gated_spread`
-x seeds 0-4; 39528 `ours_ca_v2`; temporal JEPA 39529 (fire) / 39530 (year), seeds 0-2;
-then 39531 ensemble + evaluate and 39532 ablate (incl. weather), CPU. Afterwards:
+train `unet_spread fusion_spread fusion_gated fusion_gated_spread` x seeds 0-4 on pair job
+39720 (fire GPU 0, year GPU 1); `ours_ca_v2` on 39719 GPU 1 after the traj runs; temporal
+JEPA, seeds 0-2, on pair job 39721 (fire GPU 0, year GPU 1); then 39733 ensemble + evaluate
+and 39734 ablate (incl. weather), CPU. (First submitted as 39526-39532 on the 1x A100
+partition; never started.) Afterwards:
 `python scripts/make_explore.py` in the worktree. Region split not included (its 70-fire
-training is still 39403 in the main checkout).
+training is 39719 in the main checkout).
+
+### 2x A100 pair jobs (since 2026-11-22)
+
+On 2026-11-22 the 1x A100 partition was drained (43 nodes "finishing", 1 job running, 82
+waiting; our jobs had waited 10-14 h) and so were most L4 nodes. `c24m170-a100-2` had idle
+nodes but only accepts whole nodes (`--gres=gpu:2` is required, both GPUs are billed).
+`scripts/hpc/gpu_pair.sbatch` runs two `train.sbatch` workloads side by side, one per GPU,
+from env files in `data/logs/pair/` (`a.env+b.env` runs them in sequence on one GPU). Logs:
+`data/logs/slurm/wf-pair-<name>-<id>-gpu<N>.out`. Users cannot `scontrol update` the partition
+or dependencies of pending jobs here, so moving jobs means resubmitting the whole downstream
+chain (ids in `data/logs/pair/ids.txt`). Started at once: 39719 (70-fire train | traj +
+ca_v2), 39720 (review train fire | year), 39721 (temporal JEPA fire | year).
 
 If a job fails or loses its node, the later ones go DependencyNeverSatisfied: resubmit the
 failed step (exact submit lines: `sacct -j <id> -X -o SubmitLine%2000`), then the later steps
