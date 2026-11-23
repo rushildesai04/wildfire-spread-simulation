@@ -276,6 +276,8 @@ def _training(runs: Path) -> list[str]:
         if meta.get("kind") in ("spread_logistic", "capsule_buffer", "spread_ca"):
             spread.append(_spread_row(run.parent.name, meta))
             continue
+        if "in_channels" not in meta:  # JEPA pretraining runs (jepa*/): no downstream head
+            continue
         hist = meta["history"]
         best = max((h.get("val_iou") or -1) for h in hist) if hist else None
         rows.append(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -220,3 +221,34 @@ def test_results_rq_family_marks_missing_models() -> None:
     assert len(tested) == 1 and tested[0]["label"] == "U-Net+Prithvi vs U-Net"
     assert tested[0]["p_holm"] == pytest.approx(2 / 16)  # family of one: Holm p = p
     assert len(rows) > 1  # the other comparisons are listed as n/a, not dropped
+
+
+def test_results_training_table_skips_jepa_pretraining_runs(tmp_path: Path) -> None:
+    """JEPA pretraining run.json has no in_channels (the report crashed on it, 2026-11-23)."""
+    import json
+    import sys
+
+    from tests.conftest import REPO
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import _training
+
+    (tmp_path / "jepa").mkdir()
+    (tmp_path / "jepa" / "run.json").write_text(
+        json.dumps({"channels": ["a"], "history": [{"loss": 1.0}], "pretrain_scenes": ["s"]})
+    )
+    (tmp_path / "unet").mkdir()
+    (tmp_path / "unet" / "run.json").write_text(
+        json.dumps(
+            {
+                "in_channels": 3,
+                "history": [{"val_iou": 0.25}],
+                "fit_scenes": ["a", "b"],
+                "val_scenes": ["c"],
+                "train_seconds": 12.0,
+            }
+        )
+    )
+    text = "\n".join(_training(tmp_path))
+    assert "| unet | 3 + 0 | 2 / 1 |" in text
+    assert "| jepa |" not in text

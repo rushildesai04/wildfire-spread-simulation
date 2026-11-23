@@ -44,6 +44,7 @@ from typing import Any
 ACTIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZING", "SUSPENDED"}
 KILLED = {"NODE_FAIL", "BOOT_FAIL", "PREEMPTED", "TIMEOUT", "DEADLINE"}
 ERRORS = {"FAILED", "OUT_OF_MEMORY"}
+BLOCKING = {"failed", "user", "blocked"}  # a dependent of such a task cannot run
 STUCK_REASONS = ("DependencyNeverSatisfied", "launch failed requeued held", "JobHeldAdmin")
 
 
@@ -143,7 +144,6 @@ class Watchdog:
         self.max_fail_retries = max_fail_retries
         self.max_resubmits = max_resubmits
         self.my_uid = os.getuid()
-        self.cancelled: set[str] = set()  # job ids this watchdog cancelled itself
 
     def load(self) -> dict[str, Any]:
         data: dict[str, Any] = json.loads(self.manifest.read_text())
@@ -158,7 +158,7 @@ class Watchdog:
 
     def submit(self, task: dict[str, Any], by_name: dict[str, dict[str, Any]]) -> str | None:
         deps = [by_name[d] for d in task.get("deps", [])]
-        if any(d.get("status") in {"failed", "user"} for d in deps):
+        if any(d.get("status") in BLOCKING for d in deps):
             return None
         dep_ids = [d["job"] for d in deps if d.get("status") != "done"]
         cmd = ["sbatch", "--parsable"]
@@ -181,7 +181,7 @@ class Watchdog:
             if t.get("status") in {"done", "failed", "user"}:
                 continue
             deps = t.get("deps", [])
-            if any(by_name[d].get("status") in {"failed", "user"} for d in deps):
+            if any(by_name[d].get("status") in BLOCKING for d in deps):
                 if t.get("status") != "blocked":
                     log(f"{t['name']}: blocked (a prerequisite failed or was cancelled by you)")
                     t["status"] = "blocked"
@@ -193,7 +193,7 @@ class Watchdog:
                 my_uid=self.my_uid,
                 fail_retries=int(t.get("fail_retries", 0)),
                 max_fail_retries=self.max_fail_retries,
-                cancelled_by_watchdog=t.get("job") in self.cancelled,
+                cancelled_by_watchdog=t.get("job") in t.get("watchdog_cancelled", []),
             )
             # a pending job whose prerequisite was just resubmitted waits on a dead job id
             if action == "wait" and info.state == "PENDING" and renewed.intersection(deps):
@@ -221,21 +221,26 @@ class Watchdog:
                 changed = True
                 continue
             old = t.get("job")
-            if info.state in ACTIVE and old:  # stuck pending job: cancel before replacing
-                if not self.dry_run:
-                    subprocess.run(["scancel", old], check=False)
-                self.cancelled.add(old)
             why = info.state or "no record"
             if info.cancelled_by is not None:
                 why += f" by {info.cancelled_by}"
             if info.reason:
                 why += f" ({info.reason})"
-            new = self.submit(t, by_name)
+            try:
+                new = self.submit(t, by_name)
+            except RuntimeError as exc:  # keep this cycle's other changes; retry next cycle
+                log(f"{t['name']}: submit failed: {exc}")
+                continue
             if new is None:
                 continue
+            if info.state in ACTIVE and old:  # stuck pending job: cancel once it is replaced
+                t.setdefault("watchdog_cancelled", []).append(old)
+                if not self.dry_run:
+                    subprocess.run(["scancel", old], check=False)
             if action == "retry":
                 t["fail_retries"] = int(t.get("fail_retries", 0)) + 1
-            t["resubmits"] = int(t.get("resubmits", 0)) + 1
+            if info.state not in ACTIVE:  # only count jobs that died, not re-pointed waiters
+                t["resubmits"] = int(t.get("resubmits", 0)) + 1
             t.setdefault("history", []).append(old)
             t["job"] = new
             t["status"] = "active"

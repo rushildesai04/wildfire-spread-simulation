@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -124,3 +125,93 @@ def test_cycle_resubmits_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert submitted[0] == ["sbatch", "--parsable", "t.sbatch"]
     # done prerequisite dropped from the dependency, resubmitted one uses its new id
     assert submitted[1] == ["sbatch", "--parsable", "--dependency=afterok:11", "e.sbatch"]
+
+
+def _manifest(tmp_path: Path, tasks: list[dict[str, Any]]) -> Path:
+    m = tmp_path / "tasks.json"
+    m.write_text(
+        json.dumps({"tasks": [{"workdir": "/", "args": ["x.sbatch"], **t} for t in tasks]})
+    )
+    return m
+
+
+def test_blocked_propagates_and_submit_errors_keep_other_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blocked task blocks its dependents; a failing sbatch does not drop the cycle's updates."""
+    states = {"1": wd.JobInfo("COMPLETED"), "3": wd.JobInfo(None), "4": wd.JobInfo(None)}
+
+    def boom(cmd: list[str], cwd: str | None = None) -> str:
+        raise RuntimeError("Job dependency problem")
+
+    monkeypatch.setattr(wd, "query", lambda job: states[job])
+    monkeypatch.setattr(wd, "_run", boom)
+    manifest = _manifest(
+        tmp_path,
+        [
+            {"name": "ok", "job": "1", "deps": []},
+            {"name": "bad", "job": "2", "deps": [], "status": "failed"},
+            {"name": "mid", "job": "3", "deps": ["bad"]},
+            {"name": "last", "job": "4", "deps": ["mid"]},
+            {"name": "lone", "job": "4", "deps": []},
+        ],
+    )
+    dog = wd.Watchdog(manifest, dry_run=False, max_fail_retries=1, max_resubmits=30)
+    dog.cycle()
+    out = {t["name"]: t for t in json.loads(manifest.read_text())["tasks"]}
+    assert out["ok"]["status"] == "done"  # saved although "lone" failed to submit
+    assert out["mid"]["status"] == "blocked"
+    assert out["last"]["status"] == "blocked"
+    assert out["lone"]["job"] == "4"
+
+
+def test_repointed_waiters_do_not_use_up_resubmits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states = {"1": wd.JobInfo("NODE_FAIL"), "2": wd.JobInfo("PENDING", "Dependency")}
+    ids = iter(["11", "12"])
+    monkeypatch.setattr(wd, "query", lambda job: states[job])
+    monkeypatch.setattr(wd, "_run", lambda cmd, cwd=None: next(ids))
+    monkeypatch.setattr(wd.subprocess, "run", lambda *a, **k: None)
+    manifest = _manifest(
+        tmp_path, [{"name": "a", "job": "1", "deps": []}, {"name": "b", "job": "2", "deps": ["a"]}]
+    )
+    wd.Watchdog(manifest, dry_run=False, max_fail_retries=1, max_resubmits=30).cycle()
+    out = {t["name"]: t for t in json.loads(manifest.read_text())["tasks"]}
+    assert (out["a"]["job"], out["a"]["resubmits"]) == ("11", 1)
+    assert (out["b"]["job"], out["b"].get("resubmits", 0)) == ("12", 0)
+
+
+def test_stuck_job_is_cancelled_only_after_its_replacement_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed replacement leaves the stuck job alone; a cancel is remembered across restarts."""
+    states = {"2": wd.JobInfo("PENDING", "DependencyNeverSatisfied")}
+    cancels: list[Any] = []
+    monkeypatch.setattr(wd, "query", lambda job: states[job])
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **k: cancels.append(cmd))
+
+    def boom(cmd: list[str], cwd: str | None = None) -> str:
+        raise RuntimeError("Job dependency problem")
+
+    monkeypatch.setattr(wd, "_run", boom)
+    manifest = _manifest(tmp_path, [{"name": "a", "job": "2", "deps": []}])
+    wd.Watchdog(manifest, dry_run=False, max_fail_retries=1, max_resubmits=30).cycle()
+    assert cancels == []
+    monkeypatch.setattr(wd, "_run", lambda cmd, cwd=None: "7")
+    wd.Watchdog(manifest, dry_run=False, max_fail_retries=1, max_resubmits=30).cycle()
+    assert cancels == [["scancel", "2"]]
+    out = json.loads(manifest.read_text())["tasks"][0]
+    assert out["job"] == "7"
+    assert out["watchdog_cancelled"] == ["2"]
+    # a fresh watchdog process seeing the old id as "cancelled by me" still knows it did that
+    assert (
+        wd.decide(
+            wd.JobInfo("CANCELLED", cancelled_by=os.getuid()),
+            my_uid=os.getuid(),
+            fail_retries=0,
+            max_fail_retries=1,
+            cancelled_by_watchdog="2" in out["watchdog_cancelled"],
+        )
+        == "resubmit"
+    )
