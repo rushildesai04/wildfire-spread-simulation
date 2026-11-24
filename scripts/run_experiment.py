@@ -760,6 +760,103 @@ def step_report() -> None:
     write_results(DATA, INDEX, SPLITS, LEARNED, REPO / "docs" / "RESULTS.md", configs=CFG)
 
 
+MULTI_HORIZONS = (48, 72)
+"""step horizons: longer horizons, scored on derived targets (evaluation/horizons.py)."""
+
+
+def _horizon_split(split: str, split_path: Path) -> Path:
+    """The split with its test scenes cut to those the longest horizon can score (the fire
+    has a scene every 24 h for the next days), so every horizon uses the same scenes."""
+    from wildfire.core.dataset import read_index
+    from wildfire.evaluation.horizons import days_for, following_entries
+
+    sp = json.loads(split_path.read_text())
+    entries = read_index(INDEX)
+    by_fire: dict[str, list] = {}
+    for e in entries:
+        by_fire.setdefault(e.fire_id, []).append(e)
+    days = days_for(max(MULTI_HORIZONS))
+    test = set(sp["test"])
+    keep = [
+        e.scene_id
+        for e in entries
+        if e.scene_id in test and following_entries(e, by_fire, days) is not None
+    ]
+    out = DATA / "splits" / f"{split_path.stem}_h{max(MULTI_HORIZONS)}.json"
+    out.write_text(json.dumps({**sp, "test": keep}, indent=1))
+    log.info("horizons %s: %d of %d test scenes have %d following days", split, len(keep),
+             len(test), days - 1)  # fmt: skip
+    return out
+
+
+def step_horizons() -> None:
+    """Error vs forecast horizon (24 / 48 / 72 h) on one scene set per split.
+
+    Direct: persistence, the fixed buffer and ours_ca (an arrival-time model, any horizon).
+    Rolled out day by day (modeling/rollout.py, inputs held at as_of): the other train-fitted
+    spread baselines and the learned networks (seed 0). 24 h scores reuse the step-evaluate
+    predictions of the same models (a 1-step rollout is the base model)."""
+    import yaml
+
+    sys.path.insert(0, str(REPO / "scripts"))
+    from make_results import write_horizons
+
+    buf = DATA / "logs" / "persistence_buf.yaml"
+    buf.write_text("buffer_m: 480.0\n")
+    for split, split_path in SPLITS.items():
+        hsplit = _horizon_split(split, split_path)
+        test = json.loads(hsplit.read_text())["test"]
+        direct = [(n, "persistence", None) for n in BASELINES]
+        rolled: list[tuple[str, str, Path]] = []
+        for name in [*SPREAD]:
+            run = _run_dir(split, name)
+            if not (run / "run.json").exists():
+                continue
+            cfg = DATA / "logs" / f"spread_{split}_{name}.yaml"
+            cfg.write_text(yaml.safe_dump({"run_dir": str(run)}))
+            if name.startswith("ours_ca"):
+                direct.append((f"{name}-{split}", "spread", cfg))
+            else:
+                rolled.append((f"{name}-{split}", "spread", cfg))
+        for name in LEARNED:  # seed 0 runs are named without a seed suffix
+            run = _run_dir(split, name)
+            if not (run / "run.json").exists():
+                continue
+            cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
+            cfg.write_text(yaml.safe_dump(
+                {"run_dir": str(run), "name": f"{name}-{split}", "feature_root": str(DATA)}
+            ))  # fmt: skip
+            rolled.append((f"{name}-{split}", "learned", cfg))
+        for h in MULTI_HORIZONS:
+            for name, kind, cfg in direct:
+                margs = ["--model", kind]
+                if name == "persistence_buf480m":
+                    margs += ["--model-config", str(buf)]
+                elif cfg is not None:
+                    margs += ["--model-config", str(cfg)]
+                _model_cli(["predict-index", "--index", str(INDEX), "--horizon-h", str(h),
+                            *margs, "--scenes", *test])  # fmt: skip
+            for name, kind, cfg in rolled:
+                rcfg = DATA / "logs" / f"rollout_{name}.yaml"
+                rcfg.write_text(yaml.safe_dump(
+                    {"base_model": kind, "base_params": yaml.safe_load(cfg.read_text())}
+                ))  # fmt: skip
+                _model_cli(["predict-index", "--index", str(INDEX), "--horizon-h", str(h),
+                            "--model", "rollout", "--model-config", str(rcfg),
+                            "--scenes", *test])  # fmt: skip
+        names = {24: [n for n, _, _ in direct] + [n for n, _, _ in rolled]}
+        for h in MULTI_HORIZONS:
+            names[h] = [n for n, _, _ in direct] + [f"{n}-roll" for n, _, _ in rolled]
+        for h, models in names.items():
+            exp = f"exp_h{h}_{split}"
+            (DATA / "evaluations" / exp / "records.jsonl").unlink(missing_ok=True)
+            _eval_cli(["evaluate-split", "--index", str(INDEX), "--split", str(hsplit),
+                       "--models", *models, "--horizon-h", str(h), "--experiment-id", exp,
+                       "--require-current-fire",
+                       *(["--derive-target"] if h > HORIZON else [])])  # fmt: skip
+    write_horizons(DATA, SPLITS, (HORIZON, *MULTI_HORIZONS), REPO / "docs" / "HORIZONS.md")
+
+
 STEPS = {
     "merge": step_merge,
     "split": step_split,
@@ -772,7 +869,11 @@ STEPS = {
     "ablate": step_ablate,
     "report": step_report,
 }
-OPT_IN_STEPS = {"calibrate": step_calibrate, "ensemble": step_ensemble}
+OPT_IN_STEPS = {
+    "calibrate": step_calibrate,
+    "ensemble": step_ensemble,
+    "horizons": step_horizons,
+}
 """Steps run only when named (never part of ``all``)."""
 
 

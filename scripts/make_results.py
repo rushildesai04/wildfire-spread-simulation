@@ -678,3 +678,84 @@ def write_ablations(data: Path, splits: dict[str, Path], bases: list[str], out: 
                 )
             lines.append("")
     out.write_text("\n".join(lines))
+
+
+def _horizon_name(model: str, split: str) -> str:
+    """``unet-fire-roll`` / ``unet-fire`` -> ``unet`` (a 1-step rollout is the base model)."""
+    m = model.removesuffix("-roll").removesuffix(f"-{split}")
+    return m
+
+
+def write_horizons(
+    data: Path, splits: dict[str, Path], horizons: tuple[int, ...], out: Path
+) -> None:
+    """docs/HORIZONS.md: new-burn IoU / AP vs forecast horizon (step horizons)."""
+    lines = [
+        "# Error vs forecast horizon",
+        "",
+        f"Generated {datetime.now(UTC):%Y-%m-%d %H:%M} UTC by "
+        "`scripts/run_experiment.py --steps horizons`.",
+        "",
+        "Targets beyond 24 h are the union of the fire's daily VIIRS targets "
+        "(`evaluation/horizons.py`): exact, no new data. Every horizon of a split is scored on the "
+        "same test scenes: those whose fire has a scene every 24 h for the next "
+        f"{max(horizons) // 24 - 1} days. New-burn cells are counted against the fire at as_of, so "
+        "longer horizons have more of them.",
+        "",
+        "How each model forecasts beyond 24 h: persistence and the fixed 480 m buffer as at 24 h; "
+        "`ours_ca` simulates arrival times for the longer horizon (wind after the last HRRR "
+        "lead held); every other model (`-roll`) is its 24 h model rolled out day by day: the "
+        "cells it predicts at its threshold become the next day's fire, all other inputs stay "
+        "as observed at as_of (`modeling/rollout.py`). Learned models: seed 0 only.",
+        "",
+        "Mean over test fires with fire-bootstrap 95 % CI; Δ is the paired difference to "
+        f"`{REF}` at the same horizon, with its CI.",
+        "",
+    ]
+    for split in splits:
+        per_h: dict[int, dict[str, dict[str, dict[str, Any]]]] = {}
+        n_scenes: dict[int, int] = {}
+        for h in horizons:
+            path = data / "evaluations" / f"exp_h{h}_{split}" / "records.jsonl"
+            if not path.exists():
+                continue
+            recs = read_records(path)
+            n_scenes[h] = len({r.scene_id for r in recs})
+            per_h[h] = {}
+            for metric in ("new_iou", "new_ap", "far_iou"):
+                if not any(metric in r.metrics for r in recs):
+                    continue
+                for row in bootstrap_by_fire(recs, metric, baseline=REF):
+                    per_h[h].setdefault(_horizon_name(row["model_name"], split), {})[metric] = row
+        if not per_h:
+            lines += [f"## Held-out {split}", "", "(not evaluated)", ""]
+            continue
+        hs = sorted(per_h)
+        lines += [
+            f"## Held-out {split}",
+            "",
+            "Scenes per horizon: " + ", ".join(f"{h} h: {n_scenes[h]}" for h in hs) + ".",
+            "",
+            "| model | "
+            + " | ".join(f"new-burn IoU {h} h" for h in hs)
+            + " | "
+            + " | ".join(f"Δ vs buffer {h} h" for h in hs)
+            + " |",
+            "|---|" + "---|" * (2 * len(hs)),
+        ]
+        models = sorted(
+            {m for h in hs for m in per_h[h]},
+            key=lambda m: -per_h[hs[-1]].get(m, {}).get("new_iou", {}).get("mean", -1.0),
+        )
+        for m in models:
+            cells = [_ci(per_h[h][m]["new_iou"]) if "new_iou" in per_h[h].get(m, {}) else "n/a"
+                     for h in hs]  # fmt: skip
+            deltas = [
+                _sig(per_h[h][m]["new_iou"])
+                if "diff" in per_h[h].get(m, {}).get("new_iou", {}) and m != REF
+                else ""
+                for h in hs
+            ]
+            lines.append(f"| `{m}` | " + " | ".join(cells) + " | " + " | ".join(deltas) + " |")
+        lines.append("")
+    out.write_text("\n".join(lines))

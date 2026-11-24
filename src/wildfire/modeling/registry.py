@@ -83,12 +83,20 @@ def _spread(run_dir: str, name: str | None = None) -> WildfireModel:
     return load_spread_model(run_dir, name)
 
 
+def _rollout(base_model: str, base_params: dict[str, Any] | None = None) -> WildfireModel:
+    """``base_model`` (a 24 h model) rolled out day by day for longer horizons (rollout.py)."""
+    from wildfire.modeling.rollout import RolloutModel
+
+    return RolloutModel(base=create_model(base_model, **(base_params or {})))
+
+
 MODELS: dict[str, Callable[..., WildfireModel]] = {
     "persistence": PersistenceBaseline,
     "external_physics": _external_physics,
     "learned": _learned,
     "learned_ensemble": _learned_ensemble,
     "spread": _spread,
+    "rollout": _rollout,
 }
 
 

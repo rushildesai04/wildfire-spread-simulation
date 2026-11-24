@@ -57,6 +57,9 @@ def resolve_config_paths(params: dict[str, object], base: Path) -> dict[str, obj
             else a
             for a in cmd
         ]
+    nested = out.get("base_params")  # rollout: the wrapped model's own config
+    if isinstance(nested, dict):
+        out["base_params"] = resolve_config_paths(nested, base)
     return out
 
 

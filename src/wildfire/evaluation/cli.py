@@ -10,11 +10,12 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from wildfire.core.dataset import read_index
+from wildfire.core.dataset import DatasetEntry, read_index
 from wildfire.core.io import load_prediction, load_scene
 from wildfire.core.paths import DataPaths
 from wildfire.core.prediction import SpatialPrediction
 from wildfire.evaluation.evaluator import DEFAULT_THRESHOLD, evaluate
+from wildfire.evaluation.horizons import DAY_H, days_for, following_entries, with_derived_target
 from wildfire.evaluation.reports import append_records, format_table, read_records, summarize
 from wildfire.evaluation.splits import SampleInfo, SplitStrategy, apply_buffer, make_split
 from wildfire.logging_setup import configure_logging
@@ -71,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="score only scenes burning at as_of (the spread task); applied to all models",
     )
+    pv.add_argument(
+        "--derive-target",
+        action="store_true",
+        help="horizons beyond 24 h: target = union of the daily targets of this scene and the "
+        "fire's next scenes (evaluation/horizons.py); scenes without them are not scored",
+    )
 
     ps = sub.add_parser("summarize", help="aggregate an experiment's records")
     ps.add_argument("--experiment-id", required=True, type=_experiment_id)
@@ -100,10 +107,16 @@ def main(argv: list[str] | None = None) -> int:
         print(format_table(summarize(records)))
     elif args.command == "evaluate-split":
         test = set(json.loads(args.split.read_text())["test"])
-        entries = [e for e in read_index(args.index) if e.scene_id in test]
+        all_entries = read_index(args.index)
+        entries = [e for e in all_entries if e.scene_id in test]
+        by_fire: dict[str, list[DatasetEntry]] = defaultdict(list)
+        for e in all_entries:
+            by_fire[e.fire_id].append(e)
+        days = days_for(args.horizon_h) if args.derive_target else 1
         records = []
         skipped: list[str] = []
         no_fire: list[str] = []
+        no_followers: list[str] = []
         for e in entries:
             pred_dir = paths.predictions / e.scene_id
             files = [pred_dir / f"{m}__{args.horizon_h:g}h.json" for m in args.models]
@@ -111,6 +124,14 @@ def main(argv: list[str] | None = None) -> int:
                 skipped.append(e.scene_id)  # every model must be scored on the same scenes
                 continue
             scene = load_scene(paths.root / e.scene_dir)
+            if days > 1:
+                nxt = following_entries(e, by_fire, days)
+                if nxt is None:
+                    no_followers.append(e.scene_id)
+                    continue
+                scene = with_derived_target(
+                    scene, [load_scene(paths.root / n.scene_dir) for n in nxt], args.horizon_h
+                )
             if args.require_current_fire:
                 cur = scene.inputs().get(args.current_fire_layer)
                 if cur is None or not cur.data[0][cur.valid[0]].any():
@@ -125,6 +146,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         if no_fire:
             log.info("%d test scene(s) excluded: no burning cell at as_of", len(no_fire))
+        if no_followers:
+            log.info(
+                "%d test scene(s) not scored at %g h: the fire has no scene every %g h after",
+                len(no_followers),
+                args.horizon_h,
+                DAY_H,
+            )
         if skipped:
             log.warning(
                 "%d test scene(s) skipped (a model has no prediction): %s",
