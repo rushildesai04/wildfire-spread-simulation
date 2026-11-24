@@ -61,3 +61,28 @@ def test_review_contrast_rows_and_direction() -> None:
 def test_ours_ca_v2_is_reported_against_v1() -> None:
     mx = _explore()
     assert "ours_ca_v2" in mx.BASELINE_ROWS and mx.BASELINE_REF["ours_ca_v2"] == "ours_ca"
+
+
+def test_calibrated_contrasts_are_a_separate_exploratory_table() -> None:
+    mx = _explore()
+    fires = [f"f{i}" for i in range(8)]
+    recs = [
+        _rec(m, f, v)
+        for m, v in (
+            ("unet-fire", 0.10),
+            ("unet_spread-fire", 0.08),
+            ("unet_cal-fire", 0.11),
+            ("unet_spread_cal-fire", 0.14),
+        )
+        for f in fires
+    ]
+    names = {r.model_name for r in recs}
+    means = {m: mx._fire_mean(recs, m) for m in mx.METRICS}
+    prereg = mx._review_contrasts(recs, names, "-fire", means)
+    assert not any("calibrated" in line for line in prereg)  # pre-registered table unchanged
+    cal = mx._review_contrasts(
+        recs, names, "-fire", means, variants=mx.CALIBRATED, title=mx.CAL_TITLE
+    )
+    assert cal[0].startswith("### Review contrasts at validation-tuned thresholds (exploratory")
+    row = next(line for line in cal if line.startswith("| unet_spread vs unet (calibrated)"))
+    assert "+0.030" in row

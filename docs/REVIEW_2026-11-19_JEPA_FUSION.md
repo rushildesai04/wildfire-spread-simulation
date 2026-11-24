@@ -194,3 +194,48 @@ fires, sign-flip test with Holm correction, as in `make_explore.py`.
 
 All are judged against `persistence_buf480m`. If #1 shows no gain, M1 is not the bottleneck,
 and that should be reported too.
+
+## Results (70 fires, fire and year splits, run 2026-11-22/23)
+
+Run in the explore worktree on the 70-fire data; 5 seeds (temporal JEPA 3). Full tables:
+`docs/EXPLORE_2026-11.md` (per-split tables, pre-registered contrasts, plus an exploratory
+table at validation-tuned thresholds) and `docs/ABLATIONS_REVIEW_2026-11.md`. Δ = paired
+new-burn IoU over test fires; "sig." = Holm-adjusted sign-flip p < 0.05.
+
+**Pre-registered contrasts (threshold 0.5): no fix improves new-burn IoU.**
+
+| contrast (seed avg) | held-out fire | held-out year |
+|---|---|---|
+| 1. `unet_spread` vs `unet` (M1) | -0.019, sig. (AP +0.039) | -0.022, sig. (AP -0.011) |
+| 1. `fusion_spread` vs `fusion` (M1) | -0.028, sig. (AP +0.025) | -0.020, sig. (AP +0.026) |
+| 2. `fusion_gated` vs `fusion` (M2) | -0.006, n.s. | +0.004, n.s. |
+| 2. `fusion_gated_spread` vs `fusion` | -0.034, sig. | -0.014, sig. |
+| 3. `unet_jepa_temporal` vs `unet_jepa` (M3) | +0.007, n.s. | -0.005, n.s. |
+| 3. `fusion_jepa_temporal` vs `fusion_jepa` | +0.005, n.s. | -0.007, n.s. (ensemble -0.018, sig.) |
+| 4. `ours_ca_v2` vs `ours_ca` | -0.001, n.s.; far-front 0.031 -> 0.071 | +0.004, n.s.; far-front 0.028 -> 0.048 |
+
+Against `persistence_buf480m` nothing new is significant: `ours_ca` remains the only model
+above it (held-out fire +0.014, p_Holm 0.026). Best new number: `fusion_spread` ens + cal
+0.154 on held-out fire (+0.020 vs persistence, n.s.).
+
+**Reading against the falsifiable expectations:**
+
+1. **M1, partly confirmed.** Validation thresholds moved towards 0.5 as predicted (medians
+   0.625-0.725 vs 0.80-0.875 for the controls), and AP rose on held-out fire. At 0.5 new-burn IoU fell.
+   At each model's own tuned threshold (exploratory, not pre-registered) the spread-aligned
+   models beat their controls on held-out fire (`unet_spread` +0.026, `fusion_spread`
+   +0.014, both sig.) but not on held-out year (-0.023 / -0.022, sig.). So the objective
+   mismatch is real but not the bottleneck across years; it does not transfer to 2021 fires.
+2. **M2, not confirmed.** Gated fusion still relies on the fire modality alone: hiding fuels
+   or terrain changes new-burn IoU by at most 0.005 on either split (hiding fire: about
+   -0.10). Weather is the one secondary input that matters: hiding it costs -0.008 to
+   -0.016 (sig.) for the spread-aligned models on both splits and for `fusion_gated` on
+   held-out year (no effect on held-out fire).
+3. **M3, not confirmed.** The temporal objective gives no gain over the masked one; the
+   probe was not re-run for the temporal encoder.
+4. **`ours_ca_v2`:** same new-burn IoU as v1; far-front IoU roughly doubles, closing the
+   far-front gap to the U-Nets (about 0.05-0.07) as expected, but it loses v1's significance
+   against persistence on held-out fire (+0.013, p_Holm 1.0).
+
+Untested here: the extra unlabelled pretraining pool (item 4) and dense JEPA features
+(item 5). Given item 3, item 5 stays deferred.

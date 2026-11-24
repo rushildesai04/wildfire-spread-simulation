@@ -183,19 +183,37 @@ def _split_tables(data: Path, split: str) -> list[str]:
         )
     out.append("")
     out += _review_contrasts(recs, names, sfx, means)
+    out += _review_contrasts(recs, names, sfx, means, variants=CALIBRATED, title=CAL_TITLE)
     return out
 
 
+PREREG = (("", "seed avg"), ("_ens", "ensemble"))
+CALIBRATED = (("_cal", "calibrated"), ("_ens_cal", "ens + cal"))
+PREREG_TITLE = "### Review contrasts (pre-registered, docs/REVIEW_2026-11-19_JEPA_FUSION.md)"
+CAL_TITLE = (
+    "### Review contrasts at validation-tuned thresholds (exploratory, not pre-registered)\n\n"
+    "Same pairs, each model at its own validation-tuned threshold (spread-aligned training "
+    "moves the best threshold towards 0.5, so the 0.5 comparison above is not like for like). "
+    "Separate Holm family; added after seeing the pre-registered table."
+)
+
+
 def _review_contrasts(
-    recs: list[Any], names: set[str], sfx: str, means: dict[str, dict[str, float]]
+    recs: list[Any],
+    names: set[str],
+    sfx: str,
+    means: dict[str, dict[str, float]],
+    *,
+    variants: tuple[tuple[str, str], ...] = PREREG,
+    title: str = PREREG_TITLE,
 ) -> list[str]:
-    """Pre-registered review contrasts (model vs its control, same variant): paired sign-flip
-    test on new-burn IoU over test fires, Holm over this table; AP / far-front deltas are
-    differences of fire means (descriptive)."""
+    """Review contrasts (model vs its control, same variant): paired sign-flip test on new-burn
+    IoU over test fires, Holm over this table; AP / far-front deltas are differences of fire
+    means (descriptive). The default variants are the pre-registered ones."""
     pairs = [
         (f"{m}{v}{sfx}", f"{c}{v}{sfx}", f"{m} vs {c} ({label})")
         for m, c in REVIEW_CONTRASTS.items()
-        for v, label in (("", "seed avg"), ("_ens", "ensemble"))
+        for v, label in variants
         if f"{m}{v}{sfx}" in names and f"{c}{v}{sfx}" in names
     ]
     if not pairs:
@@ -210,7 +228,7 @@ def _review_contrasts(
         return "n/a" if x is None or y is None else f"{x - y:+.3f}"
 
     out = [
-        "### Review contrasts (pre-registered, docs/REVIEW_2026-11-19_JEPA_FUSION.md)",
+        title,
         "",
         "| contrast | Δ new-burn IoU (p, p_Holm) | Δ new-burn AP | Δ far-front IoU |",
         "|---|---|---|---|",
@@ -243,8 +261,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--splits", nargs="+", default=["fire", "year"])
     ap.add_argument("--out", type=Path, default=REPO / "docs" / "EXPLORE_2026-11.md")
+    ap.add_argument(
+        "--data", type=Path, default=REPO / "data", help="data root (e.g. another worktree's)"
+    )
     args = ap.parse_args()
-    write_explore(REPO / "data", args.splits, args.out)
+    write_explore(args.data, args.splits, args.out)
     print(args.out)
     return 0
 

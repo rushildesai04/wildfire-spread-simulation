@@ -623,6 +623,31 @@ def step_ensemble() -> None:
         _derive_ensembles(split, test)
 
 
+def _replace_records(path: Path, models: list[str]) -> list[str]:
+    """Clear an evaluation's records before it is rebuilt with `models`. Models present in the
+    old file but not in `models` would silently vanish (2026-11-23: a review re-evaluation
+    without --with-models unet_traj ... erased the _traj records), so the old file is kept as
+    records.previous.jsonl and the dropped models are logged. Returns the dropped names."""
+    if not path.exists():
+        return []
+    old: set[str] = set()
+    with path.open() as fh:
+        for line in fh:
+            if line.strip():
+                old.add(json.loads(line)["model_name"])
+    dropped = sorted(old - set(models))
+    if dropped:
+        log.warning(
+            "%s: %d model(s) not in this evaluation will be dropped (old file kept as %s): %s",
+            path.parent.name,
+            len(dropped),
+            "records.previous.jsonl",
+            ", ".join(dropped),
+        )
+    path.replace(path.with_name("records.previous.jsonl"))
+    return dropped
+
+
 def step_evaluate() -> None:
     for split, split_path in SPLITS.items():
         test = json.loads(split_path.read_text())["test"]
@@ -632,8 +657,8 @@ def step_evaluate() -> None:
             extra += _derive_calibrated(split, test)
         if "ens" in VARIANTS:
             extra += _derive_ensembles(split, test)
-        exp = DATA / "evaluations" / f"exp_{split}"
-        (exp / "records.jsonl").unlink(missing_ok=True)
+        models = [*_model_names(split), *extra]
+        _replace_records(DATA / "evaluations" / f"exp_{split}" / "records.jsonl", models)
         _eval_cli(
             [
                 "evaluate-split",
@@ -642,8 +667,7 @@ def step_evaluate() -> None:
                 "--split",
                 str(split_path),
                 "--models",
-                *_model_names(split),
-                *extra,
+                *models,
                 "--horizon-h",
                 str(HORIZON),
                 "--experiment-id",
