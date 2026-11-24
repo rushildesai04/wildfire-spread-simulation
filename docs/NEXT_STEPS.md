@@ -13,7 +13,7 @@
 | Held-out ecosystem; breakdown by vegetation / ecosystem | **Not done** |
 | Random-split (leakage gap) reference | **Not done** (needs a decision: breaks the no-random-split rule) |
 | Modality ablations | Done (inference-time: `ABLATIONS.md`, `ABLATIONS_REVIEW_2026-11.md`); retraining ablation not done |
-| Error vs forecast horizon (48 / 72 h) | **Not done** (24 h only) |
+| Error vs forecast horizon (48 / 72 h) | Implemented 2026-11-24 (`--steps horizons`: exact derived targets, day-by-day rollout of 24 h models, `docs/HORIZONS.md`); queued in the scale-up chain after `scale_eval` |
 | Attribution maps | **Not done** |
 | Interactive demo | Done (`web/demo/`); not yet rebuilt with the review / traj models |
 | Calibration, seed ensembles, trajectory inputs | Done (`EXPLORE_2026-11.md`) |
