@@ -1,5 +1,32 @@
 # Next steps: proposal gap analysis
 
+## Status 2026-11-24 (supersedes the tables below, kept for history)
+
+| Proposal item | Status |
+|---|---|
+| Aligned multimodal scenes, physics (pyretechnics, ELMFIRE, FARSITE), U-Net / pixel baselines | Done |
+| Train-fitted spread baselines, `ours_ca` (learned spread automaton) | Done; `ours_ca` is the only model significantly above persistence+480 m (held-out fire) |
+| Per-modality fusion (encoders, FiLM weather, fusion module) vs early fusion | Done (`fusion*`, gated variant from the review) |
+| Pretrained encoders | Partial: frozen Prithvi and our JEPA (masked and temporal); no Clay / SatMAE |
+| Hybrid: physics as input | Done; no gain. Physics as training signal / consistency constraint: **not done** |
+| Held-out fire, year, region (NWCC) | Done (70 fires); 208-fire scale-up running (held-out year 2023-2024) |
+| Held-out ecosystem; breakdown by vegetation / ecosystem | **Not done** |
+| Random-split (leakage gap) reference | **Not done** (needs a decision: breaks the no-random-split rule) |
+| Modality ablations | Done (inference-time: `ABLATIONS.md`, `ABLATIONS_REVIEW_2026-11.md`); retraining ablation not done |
+| Error vs forecast horizon (48 / 72 h) | **Not done** (24 h only) |
+| Attribution maps | **Not done** |
+| Interactive demo | Done (`web/demo/`); not yet rebuilt with the review / traj models |
+| Calibration, seed ensembles, trajectory inputs | Done (`EXPLORE_2026-11.md`) |
+| Method review (JEPA / fusion) and its experiments | Done (`REVIEW_2026-11-19_JEPA_FUSION.md`, results section) |
+| Comparison with published SOTA (WildfireSpreadTS) | **Not done**; our task (new-burn cells only, 60 m, 70 fires) is not comparable without running on that benchmark |
+
+Remaining, in suggested order: (1) 208-fire scale-up results; (2) final write-up of the
+three splits with the scale-up; (3) multi-horizon evaluation; (4) attribution maps and demo
+rebuild; (5) decisions on the random-split reference and a WildfireSpreadTS run; (6)
+physics as training signal, ecosystem holdout if time allows.
+
+---
+
 Written 2026-10-14 against commit `9a41a74`. Source of scope:
 [`Wildfire_Multimodal_Computer_Vision_Project_Proposal_v3.pdf`](Wildfire_Multimodal_Computer_Vision_Project_Proposal_v3.pdf).
 
