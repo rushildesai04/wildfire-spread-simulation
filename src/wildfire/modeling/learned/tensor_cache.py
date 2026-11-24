@@ -23,6 +23,16 @@ import numpy as np
 _KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,200}$")
 
 
+def write_entry(root: Path, key: str, arr: np.ndarray) -> None:
+    """Write one cache entry atomically (usable from a worker process; the parent then calls
+    :meth:`TensorCache.adopt`)."""
+    if not _KEY.match(key):
+        raise ValueError(f"bad cache key: {key!r}")
+    tmp = Path(root) / f".{key}.tmp.npy"
+    np.save(tmp, np.ascontiguousarray(arr, dtype=np.float32))
+    os.replace(tmp, Path(root) / f"{key}.npy")
+
+
 class TensorCache:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -33,14 +43,23 @@ class TensorCache:
 
     def put(self, key: str, arr: np.ndarray) -> np.ndarray:
         """Store ``arr`` as float32 under ``key``; return a read-only memmap of it."""
+        self._claim(key)
+        write_entry(self.root, key, arr)
+        return np.load(self.root / f"{key}.npy", mmap_mode="r")
+
+    def adopt(self, key: str) -> np.ndarray:
+        """Register an entry that a worker process wrote with :func:`write_entry`; return a
+        read-only memmap of it."""
+        self._claim(key)
+        path = self.root / f"{key}.npy"
+        if not path.exists():
+            raise FileNotFoundError(f"cache entry {key!r} was not written")
+        return np.load(path, mmap_mode="r")
+
+    def _claim(self, key: str) -> None:
         if not _KEY.match(key) or key in self._keys:
             raise ValueError(f"bad or duplicate cache key: {key!r}")
         self._keys.add(key)
-        path = self.root / f"{key}.npy"
-        tmp = self.root / f".{key}.tmp.npy"
-        np.save(tmp, np.ascontiguousarray(arr, dtype=np.float32))
-        os.replace(tmp, path)
-        return np.load(path, mmap_mode="r")
 
     def nbytes(self) -> int:
         return sum(p.stat().st_size for p in self.root.glob("*.npy"))

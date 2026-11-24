@@ -164,16 +164,24 @@ def _fit_spread(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
 
 
 def _features(args: argparse.Namespace) -> int:
-    from wildfire.modeling.learned.features import compute_tokens
+    from wildfire.modeling.learned.features import compute_tokens, tokens_path
     from wildfire.modeling.learned.prithvi import default_weights_path, load_encoder
 
     paths = DataPaths.from_env(args.data_dir)
     weights = args.weights or default_weights_path(paths.root / "models" / "hf")
     encoder = load_encoder(weights)
     entries = read_index(args.index)
+    cached = 0
     for i, e in enumerate(entries, start=1):
+        if tokens_path(paths.root, e.scene_id).exists():
+            # cached tokens are reused anyway; skip loading the scene (~1 s each), which
+            # otherwise made a resumed run re-read every scene (2026-11-24)
+            cached += 1
+            continue
         compute_tokens(load_scene(paths.root / e.scene_dir).inputs(), paths.root, encoder)
         log.info("[%d/%d] prithvi tokens %s", i, len(entries), e.scene_id)
+    if cached:
+        log.info("prithvi tokens: %d of %d scene(s) already cached", cached, len(entries))
     print(f"prithvi tokens for {len(entries)} scene(s)")
     return 0
 

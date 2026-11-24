@@ -38,7 +38,9 @@ import json
 import logging
 import math
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -59,13 +61,17 @@ from wildfire.modeling.learned.checkpoint import (
     save_checkpoint,
 )
 from wildfire.modeling.learned.layout import ModalityLayout
-from wildfire.modeling.learned.tensor_cache import TensorCache
-from wildfire.modeling.learned.train import LeakageError, _device, split_train_val
+from wildfire.modeling.learned.parallel import ordered_map
+from wildfire.modeling.learned.tensor_cache import TensorCache, write_entry
+from wildfire.modeling.learned.train import (
+    LeakageError,
+    _device,
+    fit_norm_parallel,
+    split_train_val,
+)
 from wildfire.modeling.tensors import (
     NormalizationStats,
-    SceneTensor,
     TensorSpec,
-    fit_normalization,
     stack_inputs,
 )
 
@@ -498,6 +504,39 @@ def _lr_at(step: int, total: int, cfg: JEPAConfig) -> float:
     return cfg.lr * 0.5 * (1 + math.cos(math.pi * progress))
 
 
+@dataclass(frozen=True)
+class _JepaLoadJob:
+    root: Path
+    spec: TensorSpec
+    norm: NormalizationStats
+    temporal: bool
+    horizon_h: float
+    current_fire_channel: str
+    cache_root: Path
+
+
+def _jepa_load_one(job: _JepaLoadJob, e: DatasetEntry) -> tuple[str, np.ndarray | None]:
+    """Normalised stack (and, for the temporal objective, the next-day stack) of one fit
+    scene, written to the cache; returns the scene id and its fire cells."""
+    scene = load_scene(job.root / e.scene_dir)
+    t = stack_inputs(scene.inputs(), job.spec)
+    names = job.norm.names
+    arr = job.norm.apply(t.x, names)
+    arr[~t.valid] = job.spec.fill_value
+    write_entry(job.cache_root, t.scene_id, arr)
+    if not job.temporal:
+        return t.scene_id, None
+    # Next-day state of a FIT scene (its training label); never val/test.
+    next_day = scene.target_for_horizon(job.horizon_h)
+    fut_fire = next_day.data[0].astype(bool) & next_day.valid[0]
+    fut = job.norm.apply(future_stack(t.x, names, fut_fire, job.current_fire_channel), names)
+    fut[~t.valid] = job.spec.fill_value
+    write_entry(job.cache_root, f"{t.scene_id}__future", fut)
+    cur = scene.inputs().get(job.current_fire_channel)
+    now_fire = cur.data[0].astype(bool) & cur.valid[0] if cur is not None else fut_fire * False
+    return t.scene_id, np.flatnonzero(now_fire | fut_fire)
+
+
 def pretrain(
     index_path: Path,
     data_root: Path,
@@ -587,35 +626,24 @@ def _pretrain(
         len(test_ids),
     )
 
-    def raw() -> Iterator[SceneTensor]:  # one scene in memory at a time
-        for e in fit_entries:
-            yield stack_inputs(load_scene(data_root / e.scene_dir).inputs(), spec)
-
-    norm = fit_normalization(raw())
+    # Both passes prepare scenes in parallel (learned/parallel.py), identical to serial.
+    norm = fit_norm_parallel(data_root, spec, fit_entries)
     norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
     names = norm.names
     stacks: list[np.ndarray] = []
     futures: list[np.ndarray] = []
     fire_cells: list[np.ndarray] = []
     temporal = cfg.objective in ("temporal", "both")
-    for e in fit_entries:  # second pass: normalise, then keep only a memmap of each stack
-        scene = load_scene(data_root / e.scene_dir)
-        t = stack_inputs(scene.inputs(), spec)
-        arr = norm.apply(t.x, names)
-        arr[~t.valid] = spec.fill_value
-        stacks.append(cache.put(t.scene_id, arr))
+    job = _JepaLoadJob(
+        Path(data_root), spec, norm, temporal, cfg.horizon_h, cfg.current_fire_channel, cache.root
+    )
+    # second pass: normalise, then keep only a memmap of each stack
+    for scene_id, cells in ordered_map(partial(_jepa_load_one, job), fit_entries):
+        stacks.append(cache.adopt(scene_id))
         if temporal:
-            # Next-day state of a FIT scene (its training label); never val/test.
-            next_day = scene.target_for_horizon(cfg.horizon_h)
-            fut_fire = next_day.data[0].astype(bool) & next_day.valid[0]
-            fut = norm.apply(future_stack(t.x, names, fut_fire, cfg.current_fire_channel), names)
-            fut[~t.valid] = spec.fill_value
-            futures.append(cache.put(f"{t.scene_id}__future", fut))
-            cur = scene.inputs().get(cfg.current_fire_channel)
-            now_fire = (
-                cur.data[0].astype(bool) & cur.valid[0] if cur is not None else fut_fire * False
-            )
-            fire_cells.append(np.flatnonzero(now_fire | fut_fire))
+            futures.append(cache.adopt(f"{scene_id}__future"))
+            assert cells is not None
+            fire_cells.append(cells)
     layout = ModalityLayout.from_spec(spec, names)
     fire_mod = (
         list(layout.names).index(cfg.fire_modality) if cfg.fire_modality in layout.names else -1

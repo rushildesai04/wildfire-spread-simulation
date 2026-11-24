@@ -227,8 +227,34 @@ class NormalizationStats(BaseModel):
         return cls.model_validate_json(Path(path).read_text())
 
 
-def fit_normalization(tensors: Iterable[SceneTensor]) -> NormalizationStats:
-    """Per-channel mean/std over valid pixels of all given (training) scene tensors.
+@dataclass(frozen=True)
+class ChannelSums:
+    """One scene's float64 per-channel sums over valid pixels (input to normalisation)."""
+
+    scene_id: str
+    names: tuple[str, ...]
+    normalizable: tuple[bool, ...]
+    s: np.ndarray
+    s2: np.ndarray
+    n: np.ndarray
+
+
+def channel_sums(t: SceneTensor) -> ChannelSums:
+    """Per-scene sums for :func:`normalization_from_sums`. Can run in a worker process: the
+    combined result is bit-identical to :func:`fit_normalization` because each scene's sums
+    are computed the same way and added in the same (scene) order."""
+    c_n = len(t.names)
+    s, s2, n = np.zeros(c_n), np.zeros(c_n), np.zeros(c_n, dtype=np.int64)
+    for c in range(c_n):
+        v = t.x[c][t.valid[c]].astype(np.float64)
+        s[c] = v.sum()
+        s2[c] = (v * v).sum()
+        n[c] = v.size
+    return ChannelSums(t.scene_id, t.names, t.normalizable, s, s2, n)
+
+
+def normalization_from_sums(parts: Iterable[ChannelSums]) -> NormalizationStats:
+    """Per-channel mean/std from per-scene sums, accumulated in the order given.
 
     Uses float64 running sums; constant channels get std 0 -> treated as 1 when applied.
     """
@@ -236,21 +262,20 @@ def fit_normalization(tensors: Iterable[SceneTensor]) -> NormalizationStats:
     normalizable: tuple[bool, ...] = ()
     s = s2 = n = None
     ids: list[str] = []
-    for t in tensors:
+    for p in parts:
         if names is None:
-            names, normalizable = t.names, t.normalizable
+            names, normalizable = p.names, p.normalizable
             s = np.zeros(len(names))
             s2 = np.zeros(len(names))
             n = np.zeros(len(names), dtype=np.int64)
-        elif t.names != names:
-            raise ValueError(f"{t.scene_id}: channel layout differs from the first scene")
+        elif p.names != names:
+            raise ValueError(f"{p.scene_id}: channel layout differs from the first scene")
         assert s is not None and s2 is not None and n is not None
         for c in range(len(names)):
-            v = t.x[c][t.valid[c]].astype(np.float64)
-            s[c] += v.sum()
-            s2[c] += (v * v).sum()
-            n[c] += v.size
-        ids.append(t.scene_id)
+            s[c] += p.s[c]
+            s2[c] += p.s2[c]
+            n[c] += p.n[c]
+        ids.append(p.scene_id)
     if names is None or s is None or s2 is None or n is None:
         raise ValueError("no tensors to fit normalisation on")
     mean: list[float | None] = []
@@ -270,6 +295,14 @@ def fit_normalization(tensors: Iterable[SceneTensor]) -> NormalizationStats:
         count=tuple(int(v) for v in n),
         fitted_on=tuple(ids),
     )
+
+
+def fit_normalization(tensors: Iterable[SceneTensor]) -> NormalizationStats:
+    """Per-channel mean/std over valid pixels of all given (training) scene tensors.
+
+    Uses float64 running sums; constant channels get std 0 -> treated as 1 when applied.
+    """
+    return normalization_from_sums(channel_sums(t) for t in tensors)
 
 
 def training_pair(

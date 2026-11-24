@@ -25,6 +25,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -55,11 +56,14 @@ from wildfire.modeling.learned.features import (
 )
 from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.networks import build_network, pad_to_multiple, required_multiple
-from wildfire.modeling.learned.tensor_cache import TensorCache
+from wildfire.modeling.learned.parallel import ordered_map
+from wildfire.modeling.learned.tensor_cache import TensorCache, write_entry
 from wildfire.modeling.tensors import (
+    ChannelSums,
     NormalizationStats,
     TensorSpec,
-    fit_normalization,
+    channel_sums,
+    normalization_from_sums,
     stack_inputs,
 )
 
@@ -169,6 +173,68 @@ def split_train_val(
     )
 
 
+@dataclass(frozen=True)
+class _LoadJob:
+    """Everything a worker needs to prepare one scene (picklable for spawned processes)."""
+
+    root: Path
+    spec: TensorSpec
+    norm: NormalizationStats | None
+    horizon_h: float
+    target_layer: str | None
+    extras: tuple[FeatureSpec, ...]
+    pca: PrithviPCA | None
+    cache_root: Path | None
+    front_radius_m: float | None
+
+
+def _norm_sums(root: Path, spec: TensorSpec, e: DatasetEntry) -> ChannelSums:
+    """Normalisation sums of one scene's raw stack (worker-side half of the fit pass)."""
+    return channel_sums(stack_inputs(load_scene(root / e.scene_dir).inputs(), spec))
+
+
+def fit_norm_parallel(
+    root: Path, spec: TensorSpec, entries: list[DatasetEntry]
+) -> NormalizationStats:
+    """``fit_normalization`` over these scenes' raw stacks, scenes prepared in parallel;
+    bit-identical to the serial fit (sums are added in scene order)."""
+    return normalization_from_sums(ordered_map(partial(_norm_sums, root, spec), entries))
+
+
+def _load_one(job: _LoadJob, e: DatasetEntry) -> _Sample:
+    scene = load_scene(job.root / e.scene_dir)
+    t = scene.target_for_horizon(job.horizon_h, job.target_layer)
+    x = stack_inputs(scene.inputs(), job.spec, job.norm).x
+    if job.extras:
+        ex, _ = extra_channels(list(job.extras), e.scene_id, job.root, job.horizon_h, job.pca)
+        x = np.concatenate([x, ex])
+    if job.cache_root is not None:
+        write_entry(job.cache_root, e.scene_id, x)
+        x = np.empty((0,), np.float32)  # the parent memory-maps the written entry
+    cur_layer = scene.inputs().get(CURRENT_FIRE_LAYER)
+    if cur_layer is not None:
+        cur_valid = cur_layer.valid[0].copy()
+        cur = cur_layer.data[0].astype(bool) & cur_valid
+    else:
+        cur_valid = np.zeros(t.valid[0].shape, bool)
+        cur = np.zeros(t.valid[0].shape, bool)
+    front = None
+    if job.front_radius_m is not None and cur.any():
+        res = scene.spec.grid.resolution_m
+        near = ndimage.distance_transform_edt(~cur) * res <= job.front_radius_m
+        front = np.flatnonzero(near & t.valid[0])
+    return _Sample(
+        e.scene_id,
+        e.fire_id,
+        x,
+        t.data[0].astype(np.float32),
+        t.valid[0].copy(),
+        cur,
+        cur_valid,
+        front,
+    )
+
+
 def _load(
     entries: list[DatasetEntry],
     root: Path,
@@ -186,41 +252,24 @@ def _load(
     Every sample also carries the current-fire mask (the evaluator's new-burn domain is
     target-valid & current-fire-valid & not burning, ``core/scoring.py``); with
     ``front_radius_m`` it carries the flat indices of target-valid cells within that distance
-    of the current fire (patch centres for ``sampling=front``)."""
+    of the current fire (patch centres for ``sampling=front``). Scenes are prepared in
+    parallel (``learned/parallel.py``); the samples are identical to a serial load."""
+    job = _LoadJob(
+        Path(root),
+        spec,
+        norm,
+        horizon_h,
+        target_layer,
+        tuple(extras),
+        pca,
+        cache.root if cache is not None else None,
+        front_radius_m,
+    )
     out = []
-    for e in entries:
-        scene = load_scene(root / e.scene_dir)
-        t = scene.target_for_horizon(horizon_h, target_layer)
-        x = stack_inputs(scene.inputs(), spec, norm).x
-        if extras:
-            ex, _ = extra_channels(list(extras), e.scene_id, root, horizon_h, pca)
-            x = np.concatenate([x, ex])
+    for sample in ordered_map(partial(_load_one, job), entries):
         if cache is not None:
-            x = cache.put(e.scene_id, x)
-        cur_layer = scene.inputs().get(CURRENT_FIRE_LAYER)
-        if cur_layer is not None:
-            cur_valid = cur_layer.valid[0].copy()
-            cur = cur_layer.data[0].astype(bool) & cur_valid
-        else:
-            cur_valid = np.zeros(t.valid[0].shape, bool)
-            cur = np.zeros(t.valid[0].shape, bool)
-        front = None
-        if front_radius_m is not None and cur.any():
-            res = scene.spec.grid.resolution_m
-            near = ndimage.distance_transform_edt(~cur) * res <= front_radius_m
-            front = np.flatnonzero(near & t.valid[0])
-        out.append(
-            _Sample(
-                e.scene_id,
-                e.fire_id,
-                x,
-                t.data[0].astype(np.float32),
-                t.valid[0].copy(),
-                cur,
-                cur_valid,
-                front,
-            )
-        )
+            sample.x = cache.adopt(sample.scene_id)
+        out.append(sample)
     return out
 
 
@@ -406,10 +455,8 @@ def _train(
         len({e.fire_id for e in val_entries}),
     )
 
-    # Streamed (one scene in memory at a time); same sums in the same order as a list.
-    norm = fit_normalization(
-        stack_inputs(load_scene(data_root / e.scene_dir).inputs(), spec) for e in fit_entries
-    )
+    # One scene per worker at a time; same sums in the same order as a serial list.
+    norm = fit_norm_parallel(data_root, spec, fit_entries)
     norm.assert_not_fitted_on([e.scene_id for e in val_entries] + sorted(test_ids))
     pca: PrithviPCA | None = None
     pca_specs = [f for f in cfg.extra_features if f.kind in ("prithvi_pca", "jepa_pca")]
