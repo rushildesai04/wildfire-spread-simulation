@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -296,7 +297,10 @@ def _train_config(cfg: str, seed: int) -> Path:
     d = {**yaml.safe_load(path.read_text()), **TRAIN_OVERRIDES}
     d["seed"] = seed
     out = DATA / "logs" / f"{cfg}_s{seed}{'_ovr' if TRAIN_OVERRIDES else ''}.yaml"
-    out.write_text(yaml.safe_dump(d, sort_keys=False))
+    # atomic: two drivers (one per GPU of a pair node) may write and read it at once
+    tmp = out.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(yaml.safe_dump(d, sort_keys=False))
+    tmp.replace(out)
     return out
 
 
