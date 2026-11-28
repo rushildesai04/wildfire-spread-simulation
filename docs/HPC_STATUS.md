@@ -1,6 +1,49 @@
 # HPC run status and next steps
 
-Last updated 2026-11-22. **Current state and next actions: `docs/HANDOFF_2026-11-18.md`.** Update this file as steps complete.
+Last updated 2026-11-28. Update this file as steps complete.
+
+## Current state (2026-11-28) and resuming elsewhere (e.g. Torch)
+
+Nothing is running. Everything up to the scale-up training is done: 70-fire re-run (train,
+evaluate, ablate, archive; `docs/RESULTS.md`), explore/review experiments
+(`docs/EXPLORE_2026-11.md`, `docs/REVIEW_2026-11-19_JEPA_FUSION.md`), and scale-up physics
+(208 fires: merge, splits, predictions).
+
+**Open: scale-up GPU training (208 fires).** On this cloud cluster the 1x A100 jobs are
+cancelled by root after 30-50 min, always ~1 s past a :21 or :41 mark (2026-11-25 jobs
+43155/43157/43159; 2026-11-28 jobs 45152/45153/45154), so it cannot finish here under the
+single-attempt rule. Progress (all checkpointed, resumes exactly):
+
+- fire split: 22 of 25 run dirs complete; `fusion_jepa_s2` and `unet_prithvi` have only
+  `checkpoint.pt`; remaining models/seeds not started.
+- year split: `pixel_logistic` s0, s1 complete, s2 checkpointed; the rest not started.
+- region split: not started.
+- JEPA: encoders `jepa`, `jepa_s1`, `jepa_s2` (fire) done; s3, s4 and other splits pending.
+- GPU used: about 72 of 300 GPU-h (account `csci_ga_2271-2026fa`).
+
+Remaining steps, in order (same commands as the watchdog manifest
+`data/logs/watchdog/tasks.json`, which also has every past job id):
+
+1. Training, from the repo root, with `TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml`
+   and `SEEDS="0 1 2 3 4"`:
+   - `STEPS="features train spread" SPLITS="fire region"` (GPU)
+   - `STEPS="features train spread" SPLITS=year` (GPU)
+   - `STEPS=jepa` (GPU)
+   Here each was `sbatch --cpus-per-task=12 --mem=80G --time=48:00:00 --export=ALL,... scripts/hpc/train.sbatch`.
+2. After all three: `STEPS="evaluate report"` and `STEPS=ablate` via `scripts/hpc/evaluate.sbatch` (CPU).
+3. After JEPA: `python scripts/probe_jepa.py --splits fire year region --seeds 0 1 2` (CPU).
+4. After evaluate: `STEPS=horizons SEEDS=0` via `scripts/hpc/evaluate.sbatch` (CPU, -> `docs/HORIZONS.md`).
+
+To resume on another cluster: clone the branch, run `scripts/hpc/setup.sh` (needs a new
+`scripts/hpc/site.sh` for that cluster's partitions/account; it is git-ignored), then copy
+`data/` from `/scratch/am16489/wildfire-spread-simulation/data` (git-ignored, not in this
+commit). Needed: `data/scenes`, `data/datasets`, `data/splits`, `data/predictions`,
+`data/physics_runs`, `data/features`, `data/models`, `data/runs` (checkpoints). Skip the
+`data/runs/*/*/.cache` tensor caches (50-60 GB each, rebuilt on demand), `data/archive`,
+`data/raw` and `data/smoke` unless wanted. `scripts/hpc/watchdog.py` and the guard jobs are
+specific to this cloud cluster's node reclaims.
+
+Older handoff: `docs/HANDOFF_2026-11-18.md`.
 
 ## Cluster facts
 
