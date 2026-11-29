@@ -62,7 +62,7 @@ from wildfire.modeling.learned.checkpoint import (
 )
 from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.parallel import ordered_map
-from wildfire.modeling.learned.tensor_cache import TensorCache, write_entry
+from wildfire.modeling.learned.tensor_cache import TensorCache, cache_root, write_entry
 from wildfire.modeling.learned.train import (
     LeakageError,
     _device,
@@ -546,14 +546,14 @@ def pretrain(
     out_dir: Path,
     extra_index: Path | None = None,
 ) -> Path:
-    """Pretrain the JEPA encoder; scene stacks are memory-mapped from ``out_dir/.cache``
-    (deleted afterwards), identical to holding them in RAM.
+    """Pretrain the JEPA encoder; scene stacks are memory-mapped from ``out_dir/.cache`` or
+    under ``$WILDFIRE_CACHE_DIR`` (deleted afterwards), identical to holding them in RAM.
 
     ``extra_index``: an additional pool of scenes (e.g. the 2020-2024 scale-up pull) used for
     pretraining only. Refused if it contains any val/test scene or fire, or a scene within
     ``extra_buffer_km`` of one (review 2026-11-19 M4: self-supervision pays off only when the
     unlabeled pool is much larger than the labelled set)."""
-    cache = TensorCache(Path(out_dir) / ".cache")
+    cache = TensorCache(cache_root(Path(out_dir)))
     try:
         return _pretrain(
             index_path, data_root, split_path, spec, cfg, Path(out_dir), cache, extra_index

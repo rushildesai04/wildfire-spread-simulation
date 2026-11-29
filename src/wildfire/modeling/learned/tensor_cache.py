@@ -7,11 +7,14 @@ holds hot scenes and the kernel evicts the rest, instead of every stack living i
 the stored bytes, so results are bit-identical to the in-memory path.
 
 The cache lives in ``<run_dir>/.cache`` and is wiped on open (a leftover from an interrupted
-run is never trusted) and on close.
+run is never trusted) and on close. Set ``$WILDFIRE_CACHE_DIR`` to put it on another disk
+instead (e.g. fast local scratch while the data sits on network storage): see
+:func:`cache_root`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -21,6 +24,25 @@ from types import TracebackType
 import numpy as np
 
 _KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,200}$")
+CACHE_DIR_ENV = "WILDFIRE_CACHE_DIR"
+
+
+def cache_root(out_dir: Path) -> Path:
+    """Where the tensor cache of the run in ``out_dir`` lives.
+
+    Default ``<out_dir>/.cache``. With ``$WILDFIRE_CACHE_DIR`` set, a per-run subdirectory
+    ``<split>_<run>-<hash>`` of it, where the hash is of the resolved ``out_dir``, so two
+    drivers (or two clones) sharing one cache disk never wipe each other's cache. Only that
+    subdirectory is ever created or deleted, never ``$WILDFIRE_CACHE_DIR`` itself.
+    """
+    out_dir = Path(out_dir)
+    base = os.environ.get(CACHE_DIR_ENV, "").strip()
+    if not base:
+        return out_dir / ".cache"
+    resolved = out_dir.resolve()
+    digest = hashlib.sha1(str(resolved).encode()).hexdigest()[:10]
+    name = re.sub(r"[^A-Za-z0-9_.\-]", "_", f"{resolved.parent.name}_{resolved.name}")
+    return Path(base).expanduser() / f"{name}-{digest}"
 
 
 def write_entry(root: Path, key: str, arr: np.ndarray) -> None:

@@ -17,7 +17,11 @@ from wildfire.core.dataset import read_index  # noqa: E402
 from wildfire.core.paths import DataPaths  # noqa: E402
 from wildfire.data.dataset_builder import build_dataset  # noqa: E402
 from wildfire.modeling.learned import train as tr  # noqa: E402
-from wildfire.modeling.learned.tensor_cache import TensorCache  # noqa: E402
+from wildfire.modeling.learned.tensor_cache import (  # noqa: E402
+    CACHE_DIR_ENV,
+    TensorCache,
+    cache_root,
+)
 from wildfire.modeling.tensors import TensorSpec, fit_normalization, stack_inputs  # noqa: E402
 
 SPEC = TensorSpec.model_validate(
@@ -107,3 +111,63 @@ def test_train_with_cache_matches_in_memory(
     ha = json.loads((a / "run.json").read_text())["history"]
     hb = json.loads((b / "run.json").read_text())["history"]
     assert ha == hb
+
+
+def test_cache_root_default_is_run_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(CACHE_DIR_ENV, raising=False)
+    assert cache_root(tmp_path / "fire" / "unet") == tmp_path / "fire" / "unet" / ".cache"
+    monkeypatch.setenv(CACHE_DIR_ENV, "  ")
+    assert cache_root(tmp_path / "fire" / "unet") == tmp_path / "fire" / "unet" / ".cache"
+
+
+def test_cache_root_env_is_unique_per_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = tmp_path / "scratch"
+    monkeypatch.setenv(CACHE_DIR_ENV, str(base))
+    a = cache_root(tmp_path / "runs" / "fire" / "unet")
+    b = cache_root(tmp_path / "runs" / "year" / "unet")
+    c = cache_root(tmp_path / "clone2" / "runs" / "fire" / "unet")
+    assert a.parent == base and a.name.startswith("fire_unet-")
+    assert len({a, b, c}) == 3
+    assert cache_root(tmp_path / "runs" / "fire" / "unet") == a  # stable across calls
+
+
+def test_cache_under_env_dir_leaves_base_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "scratch"
+    base.mkdir()
+    (base / "other_user_file").write_text("keep")
+    monkeypatch.setenv(CACHE_DIR_ENV, str(base))
+    root = cache_root(tmp_path / "runs" / "fire" / "unet")
+    with TensorCache(root) as cache:
+        cache.put("s0", np.ones((2, 3, 3), dtype=np.float32))
+        assert (root / "s0.npy").exists()
+    assert not root.exists()
+    assert (base / "other_user_file").read_text() == "keep"
+
+
+def test_train_with_env_cache_dir_matches_default(
+    ds: tuple[DataPaths, Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, index, split = ds
+    cfg = tr.TrainConfig.model_validate(
+        {
+            "architecture": "unet",
+            "horizon_h": 24,
+            "epochs": 2,
+            "patch_size": 32,
+            "patches_per_epoch": 8,
+            "batch_size": 4,
+            "unet_base": 8,
+            "unet_depth": 2,
+            "val_fire_fraction": 0.0,
+        }
+    )
+    monkeypatch.delenv(CACHE_DIR_ENV, raising=False)
+    a = tr.train(index, paths.root, split, SPEC, cfg, tmp_path / "default")
+    base = tmp_path / "scratch"
+    monkeypatch.setenv(CACHE_DIR_ENV, str(base))
+    b = tr.train(index, paths.root, split, SPEC, cfg, tmp_path / "env")
+    assert not (b / ".cache").exists()
+    assert base.exists() and list(base.iterdir()) == []
+    assert (a / "model.pt").read_bytes() == (b / "model.pt").read_bytes()

@@ -30,6 +30,9 @@ NYU CIMS CUDA machines). Numbers are measured on the NYU HPC cloud cluster unles
   `data/runs/<split>/<run>/.cache`: **38-57 GB per run while it trains**, deleted when the run
   finishes. Needs fast local or scratch disk; one run at a time needs ~60 GB free on top of
   the data.
+  Set `WILDFIRE_CACHE_DIR` to put the caches on another disk (one subdirectory per run,
+  `<split>_<run>-<hash>`, only that subdirectory is created/deleted): e.g. data in an NFS
+  home and caches on the machine's local `/scratch`.
 - **Host RAM:** 80 GB requested; the memmap design keeps resident memory well below that, but
   it has not been tested with less. *Estimate*: 32 GB is probably enough.
 - **CPU:** 12 cores used (parallel scene loading, `8565195`); fewer cores make cache builds

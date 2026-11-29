@@ -57,7 +57,7 @@ from wildfire.modeling.learned.features import (
 from wildfire.modeling.learned.layout import ModalityLayout
 from wildfire.modeling.learned.networks import build_network, pad_to_multiple, required_multiple
 from wildfire.modeling.learned.parallel import ordered_map
-from wildfire.modeling.learned.tensor_cache import TensorCache, write_entry
+from wildfire.modeling.learned.tensor_cache import TensorCache, cache_root, write_entry
 from wildfire.modeling.tensors import (
     ChannelSums,
     NormalizationStats,
@@ -410,9 +410,10 @@ def train(
     out_dir: Path,
 ) -> Path:
     """Train one model into ``out_dir``. Scene stacks are kept out of core in
-    ``out_dir/.cache`` (memmaps, deleted afterwards), so memory does not grow with the number
-    of training scenes; results are identical to holding them in RAM."""
-    cache = TensorCache(Path(out_dir) / ".cache")
+    ``out_dir/.cache`` or under ``$WILDFIRE_CACHE_DIR`` (memmaps, deleted afterwards), so
+    memory does not grow with the number of training scenes; results are identical to holding
+    them in RAM."""
+    cache = TensorCache(cache_root(Path(out_dir)))
     try:
         return _train(index_path, data_root, split_path, spec, cfg, Path(out_dir), cache)
     finally:

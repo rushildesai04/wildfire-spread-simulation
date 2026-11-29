@@ -56,4 +56,5 @@ Chain 6 and 7 with `--dependency=afterok:<jobid>` if you prefer.
   daily rebuild only adds the new reference times.
 - Train with `TRAIN_OVERRIDES=configs/experiment/train_overrides_scale.yaml` (1024 patches per
   epoch, D4 augmentation). Training and JEPA keep scene stacks out of core
-  (`<run_dir>/.cache`, memmaps, deleted after the run).
+  (`<run_dir>/.cache`, memmaps, deleted after the run). `WILDFIRE_CACHE_DIR=/path` moves
+  them to a per-run subdirectory of another disk (e.g. local scratch, data on NFS).
