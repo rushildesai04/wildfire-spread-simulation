@@ -215,3 +215,40 @@ def test_stuck_job_is_cancelled_only_after_its_replacement_exists(
         )
         == "resubmit"
     )
+
+
+def test_requeued_job_over_max_restarts_is_replaced_and_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job Slurm requeued itself is cancelled and resubmitted, using up a resubmit."""
+    states = {"1": wd.JobInfo("PENDING", "BeginTime"), "2": wd.JobInfo("PENDING", "Priority")}
+    cancels: list[list[str]] = []
+    monkeypatch.setattr(wd, "query", lambda job: states[job])
+    monkeypatch.setattr(wd, "restarts", lambda job: {"1": 1, "2": 0}[job])
+    monkeypatch.setattr(wd, "_run", lambda cmd, cwd=None: "11")
+    monkeypatch.setattr(wd.subprocess, "run", lambda cmd, **k: cancels.append(cmd))
+    manifest = _manifest(
+        tmp_path,
+        [
+            {"name": "a", "job": "1", "deps": [], "max_restarts": 0, "resubmits": 3},
+            {"name": "b", "job": "2", "deps": [], "max_restarts": 0},
+        ],
+    )
+    wd.Watchdog(manifest, dry_run=False, max_fail_retries=1, max_resubmits=30).cycle()
+    out = {t["name"]: t for t in json.loads(manifest.read_text())["tasks"]}
+    assert (out["a"]["job"], out["a"]["resubmits"]) == ("11", 4)
+    assert "1" in out["a"]["watchdog_cancelled"]
+    assert cancels == [["scancel", "1"]]
+    assert out["b"]["job"] == "2"  # not requeued: left alone
+
+
+def test_requeued_job_at_resubmit_cap_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wd, "query", lambda job: wd.JobInfo("PENDING", "BeginTime"))
+    monkeypatch.setattr(wd, "restarts", lambda job: 1)
+    manifest = _manifest(
+        tmp_path, [{"name": "a", "job": "1", "deps": [], "max_restarts": 0, "resubmits": 30}]
+    )
+    wd.Watchdog(manifest, dry_run=False, max_fail_retries=1, max_resubmits=30).cycle()
+    assert json.loads(manifest.read_text())["tasks"][0]["status"] == "failed"

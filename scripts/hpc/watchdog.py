@@ -15,6 +15,9 @@ tasks each one depends on), polls Slurm and, in topological order:
 - pending with DependencyNeverSatisfied or held at launch ("launch failed requeued held",
   which users cannot release): cancels and resubmits it; pending dependents of a resubmitted
   task are resubmitted too, so they point at the new job id.
+- optional per-task `max_restarts` (e.g. 0): once Slurm has requeued the job more often than
+  that (node loss, boot failure; the cluster forces Requeue=1 on every job), cancels it and
+  resubmits it as a counted resubmit, so the task's `resubmits` cap bounds every attempt.
 
 Manifest (JSON, e.g. data/logs/watchdog/tasks.json):
 
@@ -111,6 +114,18 @@ def query(job: str) -> JobInfo:
     return JobInfo(state=parts[0].rstrip("+"), cancelled_by=by)
 
 
+def restarts(job: str) -> int:
+    """How often Slurm has requeued a job (`Restarts=` in scontrol); 0 if unknown."""
+    try:
+        out = _run(["scontrol", "show", "job", job])
+    except RuntimeError:
+        return 0
+    for word in out.split():
+        if word.startswith("Restarts="):
+            return int(word.partition("=")[2] or 0)
+    return 0
+
+
 def topo_order(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_name = {t["name"]: t for t in tasks}
     seen: set[str] = set()
@@ -195,6 +210,13 @@ class Watchdog:
                 max_fail_retries=self.max_fail_retries,
                 cancelled_by_watchdog=t.get("job") in t.get("watchdog_cancelled", []),
             )
+            restarted = (
+                "max_restarts" in t
+                and info.state in ACTIVE
+                and restarts(t["job"]) > int(t["max_restarts"])
+            )
+            if restarted:
+                action = "resubmit"
             # a pending job whose prerequisite was just resubmitted waits on a dead job id
             if action == "wait" and info.state == "PENDING" and renewed.intersection(deps):
                 action = "resubmit"
@@ -224,6 +246,8 @@ class Watchdog:
             why = info.state or "no record"
             if info.cancelled_by is not None:
                 why += f" by {info.cancelled_by}"
+            if restarted:
+                why += f" requeued by Slurm (max_restarts={t['max_restarts']})"
             if info.reason:
                 why += f" ({info.reason})"
             try:
@@ -239,7 +263,7 @@ class Watchdog:
                     subprocess.run(["scancel", old], check=False)
             if action == "retry":
                 t["fail_retries"] = int(t.get("fail_retries", 0)) + 1
-            if info.state not in ACTIVE:  # only count jobs that died, not re-pointed waiters
+            if info.state not in ACTIVE or restarted:  # count dead jobs, not re-pointed waiters
                 t["resubmits"] = int(t.get("resubmits", 0)) + 1
             t.setdefault("history", []).append(old)
             t["job"] = new

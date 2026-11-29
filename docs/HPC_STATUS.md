@@ -1,10 +1,18 @@
 # HPC run status and next steps
 
-Last updated 2026-11-28. Update this file as steps complete.
+Last updated 2026-11-29. Update this file as steps complete.
+
+**2026-11-29: auto-resubmit on (user).** The three scale-up GPU tasks are back in the
+watchdog manifest with their real sbatch args, `max_restarts: 0` (a Slurm requeue is cancelled
+and counted as a resubmit; new `watchdog.py` option) and `resubmits: 24` of the 30 cap: at
+most 6 attempts each (~10 GPU-h worst case). Watchdog 46742; first attempt 46750 (fire +
+region), 46751 (JEPA), 46752 (year); eval 46753, ablate 46754, probe 46755, horizons 46756.
+Current ids: `data/logs/watchdog/tasks.json`. GPU specs and data shape for other machines:
+`docs/GPU_REQUIREMENTS.md`.
 
 ## Current state (2026-11-28) and resuming elsewhere (e.g. Torch)
 
-Nothing is running. Everything up to the scale-up training is done: 70-fire re-run (train,
+As of 2026-11-28 (before the auto-resubmit above): everything up to the scale-up training is done: 70-fire re-run (train,
 evaluate, ablate, archive; `docs/RESULTS.md`), explore/review experiments
 (`docs/EXPLORE_2026-11.md`, `docs/REVIEW_2026-11-19_JEPA_FUSION.md`), and scale-up physics
 (208 fires: merge, splits, predictions).
