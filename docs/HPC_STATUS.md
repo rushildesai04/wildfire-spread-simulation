@@ -1,11 +1,28 @@
 # HPC run status and next steps
 
-Last updated 2026-11-29. Update this file as steps complete.
+Last updated 2026-11-30. Update this file as steps complete.
+
+**2026-11-30: region split runs on CIMS cuda2.** Region training (35 runs) and region JEPA
+(15 runs) run on CIMS `cuda2` (2x RTX 2080 Ti; data in
+`/scratch/am16489/wildfire-spread-simulation`, tensor cache in `/dev/shm` via
+`WILDFIRE_CACHE_DIR`, `ulimit -n 65536`). Their results are to be copied back to
+`data/runs/region` here for evaluation (data is never committed). On this cluster the
+manifest tasks are now `scale_gpu_fire_region` with `SPLITS=fire` and `scale_gpu_jepa` with
+`SPLITS="fire year"`; nothing exists under `data/runs/region` here.
+State at 2026-11-30 03:20 UTC: fire learned runs 50/50 complete (only the CPU `spread` step
+was left, buffer_tuned at 450/636 test scenes); year 23/50 complete (`fusion_jepa_s1`,
+`unet_prithvi_s3` partial). All three GPU tasks used their 6 attempts (A100 jobs were
+cancelled by root after 0.5-4.8 h each), so the watchdog no longer resubmits them; evaluate,
+ablate, probe and horizons are blocked. GPU used: ~98 of 300 GPU-h.
+The remaining fire `spread` step runs on CPU instead (job 47695, `STEPS=spread SPLITS=fire
+WILDFIRE_CA_DEVICE=cpu` via `evaluate.sbatch` on `n2c48m24`), as watchdog task
+`scale_spread_fire` (watchdog 47696).
 
 **2026-11-29: auto-resubmit on (user).** The three scale-up GPU tasks are back in the
 watchdog manifest with their real sbatch args, `max_restarts: 0` (a Slurm requeue is cancelled
 and counted as a resubmit; new `watchdog.py` option) and `resubmits: 24` of the 30 cap: at
-most 6 attempts each (~10 GPU-h worst case). Watchdog 46742; first attempt 46750 (fire +
+most 6 attempts each (estimated ~10 GPU-h; it actually used ~23 GPU-h, because jobs ran
+up to 4.8 h before being cancelled). Watchdog 46742; first attempt 46750 (fire +
 region), 46751 (JEPA), 46752 (year); eval 46753, ablate 46754, probe 46755, horizons 46756.
 Current ids: `data/logs/watchdog/tasks.json`. GPU specs and data shape for other machines:
 `docs/GPU_REQUIREMENTS.md`.
