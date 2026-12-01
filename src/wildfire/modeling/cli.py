@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from wildfire.core.dataset import read_index
+from wildfire.core.dataset import DatasetEntry, read_index
 from wildfire.core.io import load_scene, save_prediction
 from wildfire.core.paths import DataPaths
 from wildfire.logging_setup import configure_logging
@@ -23,6 +23,17 @@ log = logging.getLogger(__name__)
 
 PATH_KEYS = ("workdir", "run_dir")
 PATH_LIST_KEYS = ("run_dirs",)
+
+
+def select_entries(entries: list[DatasetEntry], scenes: list[str] | None) -> list[DatasetEntry]:
+    """The index entries named in ``scenes`` (all entries when None), in index order."""
+    if not scenes:
+        return entries
+    wanted = set(scenes)
+    missing = wanted - {e.scene_id for e in entries}
+    if missing:
+        raise ValueError(f"{len(missing)} scene(s) not in the index, e.g. {sorted(missing)[0]}")
+    return [e for e in entries if e.scene_id in wanted]
 
 
 def resolve_config_paths(params: dict[str, object], base: Path) -> dict[str, object]:
@@ -212,7 +223,7 @@ def _jepa_features(args: argparse.Namespace) -> int:
     from wildfire.modeling.learned.jepa import extract_features
 
     root = DataPaths.from_env(args.data_dir).root
-    entries = read_index(args.index)
+    entries = select_entries(read_index(args.index), args.scenes)
     out = extract_features(args.run, root, entries, jepa_dir(root, args.name))
     print(f"jepa features for {len(entries)} scene(s) -> {out}")
     return 0
@@ -289,6 +300,11 @@ def main(argv: list[str] | None = None) -> int:
     pjf.add_argument("--run", required=True, type=Path, help="pretrain-jepa run directory")
     pjf.add_argument("--index", required=True, type=Path)
     pjf.add_argument("--name", required=True, help="output: <data>/features/jepa/<name>/")
+    pjf.add_argument(
+        "--scenes",
+        nargs="+",
+        help="only these scene ids of the index (e.g. a split's test scenes for evaluation)",
+    )
     pc = sub.add_parser(
         "calibrate",
         help="validation-tuned decision threshold for learned runs -> <run>/threshold.json",

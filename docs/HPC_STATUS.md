@@ -1,6 +1,28 @@
 # HPC run status and next steps
 
-Last updated 2026-11-30. Update this file as steps complete.
+Last updated 2026-12-01. Update this file as steps complete.
+
+**2026-12-01: remaining scale-up work moved to CIMS `cuda2` (2x RTX 2080 Ti, 251 GB RAM).**
+The cloud cluster could not finish the fire spread step (44 restarts in ~42 h) and the GPU
+tasks used their 6 attempts; on cuda2 the whole region spread step took ~2 h. This supersedes
+the 2026-11-30 plan below: evaluation also runs on cuda2, so nothing is copied back. State:
+- region: all 55 runs done on cuda2 (training 2026-11-29/30, JEPA seeds 0-4); backup
+  `~/region_runs_backup`.
+- fire: all GPU runs done (copied from the cloud cluster); spread models running on cuda2
+  (`/scratch/am16489/fire_spread.sh`, log `fire_spread.log`).
+- year: 23 of 50 runs done; remaining training + spread, then JEPA seeds 1-4, running on
+  cuda2 GPU 0 (`/scratch/am16489/year_chain.sh`, log `year_chain.log`).
+- Evaluation needs the JEPA features of every split/seed (deleted after training to save
+  space) and the Prithvi features. New opt-in step `jepa_test_features` re-extracts the TEST
+  scenes only (~11 min per set instead of ~30). `fr_eval.sh` (GPU 1, log `fr_eval.log`):
+  test features, evaluate and ablate for fire + region, as soon as the fire spread step and
+  the Prithvi tokens are done. `final_eval.sh` (log `final_eval.log`) waits for
+  `YEAR_CHAIN_DONE` and `FR_EVAL_DONE`, then year test features, evaluate + report, ablate,
+  JEPA probe and horizons on all splits; it ends with `FINAL_DONE` or `FINAL_ABORT <step>`.
+- cuda2 layout: repo `/scratch/am16489/wildfire-spread-simulation` (`/scratch` ~8 GB free);
+  `data/features` -> `/dev/shm/am16489_features` (RAM disk, lost on reboot); tensor caches in
+  `/dev/shm/am16489_cache` (59-75 GB per run, so one training run at a time). The CIMS home
+  quota is 4 GB: do not put data there.
 
 **2026-11-30: region split runs on CIMS cuda2.** Region training (35 runs) and region JEPA
 (15 runs) run on CIMS `cuda2` (2x RTX 2080 Ti; data in

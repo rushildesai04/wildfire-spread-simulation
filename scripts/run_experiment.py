@@ -28,6 +28,9 @@ Opt-in steps (never part of ``all``; docs/EXPLORE_2026-11.md):
   calibrate validation-tuned decision threshold of every learned run (threshold.json)
   ensemble  per learned family with >= 2 seeds: mean of the seeds' test predictions
             (<model>_ens-<split>) and its calibrated variant (<model>_ens_cal-<split>)
+  jepa_test_features  JEPA features of the TEST scenes only, per split and seed, for
+            evaluating unet_jepa / fusion_jepa after their features were deleted (inference
+            reads only test scenes; PCA lives in the run dir). ~1/3 of a full extraction.
 ``--variants cal ens`` makes evaluate also score the calibrated runs (<model>_cal[_sK]-<split>)
 and the ensembles; ``--with-models unet_traj front_logistic_traj ...`` adds opt-in models
 (OPTIONAL_LEARNED / OPTIONAL_SPREAD); ``--splits fire year`` restricts every step to splits.
@@ -485,6 +488,42 @@ def step_jepa() -> None:
                 )
 
 
+def step_jepa_test_features() -> None:
+    """Per split and seed with a finished JEPA run: extract features of the test scenes that
+    lack them (same directory and source.json as step jepa, so the two stay compatible)."""
+    v = JEPA_VARIANT[0]
+    for split, split_path in SPLITS.items():
+        test = json.loads(split_path.read_text())["test"]
+        for seed in SEEDS:
+            suffix = "" if seed == 0 else f"_s{seed}"
+            run = _run_dir(split, "jepa" + v + suffix)
+            if not (run / "run.json").exists():
+                log.warning("jepa_test_features: %s not pretrained, skipped", run)
+                continue
+            feats_name = split + v + suffix
+            feats = DATA / "features" / "jepa" / feats_name
+            todo = [s for s in test if not (feats / f"{s}.npz").exists()]
+            if not todo:
+                log.info("jepa_test_features %s: all %d test scenes present", feats_name, len(test))
+                continue
+            log.info(
+                "jepa_test_features %s: %d of %d test scenes", feats_name, len(todo), len(test)
+            )
+            _model_cli(
+                [
+                    "jepa-features",
+                    "--run",
+                    str(run),
+                    "--index",
+                    str(INDEX),
+                    "--name",
+                    feats_name,
+                    "--scenes",
+                    *todo,
+                ]
+            )
+
+
 def _eval_learned(split: str) -> list[str]:
     """Learned runs to evaluate: LEARNED x seeds, plus unet_jepa runs if step jepa made them."""
     jepa = [n for n in _jepa_runs() if (_run_dir(split, n) / "run.json").exists()]
@@ -877,6 +916,7 @@ OPT_IN_STEPS = {
     "calibrate": step_calibrate,
     "ensemble": step_ensemble,
     "horizons": step_horizons,
+    "jepa_test_features": step_jepa_test_features,
 }
 """Steps run only when named (never part of ``all``)."""
 

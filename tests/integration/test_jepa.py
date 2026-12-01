@@ -253,3 +253,31 @@ def test_scene_features_can_hide_a_modality(
     assert not (v_hidden & ~v_full).any()
     with pytest.raises(ValueError, match="cannot hide"):
         scene_features(encoder, x, CFG, dev, hide=["thermal"])
+
+
+def test_test_scene_features_suffice_for_inference(
+    ds: tuple[DataPaths, Path, Path], tmp_path: Path
+) -> None:
+    """Evaluation after the training features were deleted: re-extracting only the test
+    scenes (``jepa-features --scenes``) is enough for the trained unet_jepa to predict."""
+    from wildfire.modeling.cli import main as modeling_main
+
+    paths, index, split = ds
+    run = pretrain(index, paths.root, split, SPEC, CFG, tmp_path / "jepa")
+    entries = read_index(index)
+    feats = extract_features(run, paths.root, entries, jepa_dir(paths.root, "evalonly"))
+    unet = train(index, paths.root, split, SPEC, _unet_jepa("evalonly"), tmp_path / "unet")
+    shutil.rmtree(feats)
+
+    test_ids = json.loads(split.read_text())["test"]
+    args = ["--data-dir", str(paths.root), "jepa-features", "--run", str(run), "--index"]
+    args += [str(index), "--name", "evalonly"]
+    assert modeling_main([*args, "--scenes", *test_ids]) == 0
+    assert sorted(p.stem for p in feats.glob("*.npz")) == sorted(test_ids)
+    with pytest.raises(ValueError, match="not in the index"):
+        modeling_main([*args, "--scenes", "nope"])
+
+    model = create_model("learned", run_dir=str(unet))
+    scene = load_scene(paths.root / next(e.scene_dir for e in entries if e.scene_id == test_ids[0]))
+    pred = model.predict(scene.inputs(), 24)
+    assert pred.values.shape == scene.spec.grid.shape and np.isfinite(pred.values).all()
