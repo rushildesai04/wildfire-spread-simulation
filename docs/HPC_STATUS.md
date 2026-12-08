@@ -1,6 +1,21 @@
 # HPC run status and next steps
 
-Last updated 2026-12-01. Update this file as steps complete.
+Last updated 2026-12-08. Update this file as steps complete.
+
+**2026-12-08: scale-up stopped at fire + region evaluation (deadline 2026-12-10).**
+On 2026-12-01 19:32 EST the shared cuda2 `/scratch` filled up: year training died writing the
+`fusion` checkpoint (`YEAR_TRAIN_EXIT=1`, leftover `data/runs/year/fusion/checkpoint.pt.tmp`)
+and `fr_eval` failed 62 predictions with ENOSPC. On 2026-12-03 cuda2 rebooted, which killed
+the rest and wiped `/dev/shm` (Prithvi tokens, JEPA test features, tensor caches).
+State: fire 55/55 and region 55/55 runs complete; year 30/55 (`fusion` and `fusion_jepa_s1`
+partial; not started: `fusion_s1-4`, `fusion_optical*`, `jepa_s2-4` with their `unet_jepa` /
+`fusion_jepa`, and the five spread baselines). The year split is dropped for the deadline.
+`/scratch/am16489/fr_eval2.sh` (log `fr_eval2.log`, started 2026-12-08 17:37 EST) rebuilds
+the Prithvi tokens and fire/region JEPA test features on GPU 0, then evaluate + report fire
+(`FR2_FIRE_DONE`, copy `/scratch/am16489/RESULTS_fire_208.md`), then region (`FR2_DONE`,
+`RESULTS_fire_region_208.md`). No ablations. It stops with `FR2_ABORT` if `/scratch` has
+under 25 GB free. These reports overwrite `docs/RESULTS.md` in the cuda2 checkout only; the
+70-fire `docs/RESULTS.md` in git stays the main result.
 
 **2026-12-01: remaining scale-up work moved to CIMS `cuda2` (2x RTX 2080 Ti, 251 GB RAM).**
 The cloud cluster could not finish the fire spread step (44 restarts in ~42 h) and the GPU
@@ -19,6 +34,10 @@ the 2026-11-30 plan below: evaluation also runs on cuda2, so nothing is copied b
   the Prithvi tokens are done. `final_eval.sh` (log `final_eval.log`) waits for
   `YEAR_CHAIN_DONE` and `FR_EVAL_DONE`, then year test features, evaluate + report, ablate,
   JEPA probe and horizons on all splits; it ends with `FINAL_DONE` or `FINAL_ABORT <step>`.
+- Evaluation was single-core (~0.6 s per prediction, ~2.5 days for all splits + ablations),
+  so evaluate / ablate / horizons now run their predict-index calls in parallel subprocesses:
+  `WILDFIRE_PRED_JOBS=8 OMP_NUM_THREADS=3` (`/scratch/am16489/eval_env.sh`), ~5x faster.
+  Restarted 2026-12-01 19:00 EST (first attempt's log: `fr_eval.part1.log`).
 - cuda2 layout: repo `/scratch/am16489/wildfire-spread-simulation` (`/scratch` ~8 GB free);
   `data/features` -> `/dev/shm/am16489_features` (RAM disk, lost on reboot); tensor caches in
   `/dev/shm/am16489_cache` (59-75 GB per run, so one training run at a time). The CIMS home

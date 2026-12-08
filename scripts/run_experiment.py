@@ -138,6 +138,44 @@ def _model_cli(argv: list[str]) -> None:
         raise SystemExit(f"modeling command failed: {argv}")
 
 
+PRED_JOBS = int(os.environ.get("WILDFIRE_PRED_JOBS", "1"))
+"""Parallel modeling processes for the independent predict-index calls of evaluate, ablate and
+horizons (env WILDFIRE_PRED_JOBS; 1 = in-process, one at a time). Inference is CPU-bound and
+one process uses ~1 core, so on a many-core host set it to ~cores / OMP_NUM_THREADS."""
+
+
+def _model_cli_many(argvs: list[list[str]]) -> None:
+    """Run independent modeling commands, PRED_JOBS at a time as subprocesses (in-process and
+    in order when PRED_JOBS <= 1). Raises after all finished if any failed."""
+    if PRED_JOBS <= 1 or len(argvs) <= 1:
+        for argv in argvs:
+            _model_cli(argv)
+        return
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    import wildfire
+
+    # children import the same wildfire package as this process, even where the editable
+    # install's .pth is not picked up (macOS hidden flag)
+    src = str(Path(wildfire.__file__).resolve().parents[1])
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")])),
+    }
+
+    def run(argv: list[str]) -> int:
+        cmd = [sys.executable, "-m", "wildfire.modeling", "--data-dir", str(DATA), *argv]
+        return subprocess.run(cmd, check=False, env=env).returncode
+
+    log.info("%d modeling command(s), %d in parallel", len(argvs), PRED_JOBS)
+    with ThreadPoolExecutor(PRED_JOBS) as pool:
+        codes = list(pool.map(run, argvs))
+    failed = [a for a, c in zip(argvs, codes, strict=True) if c != 0]
+    if failed:
+        raise SystemExit(f"{len(failed)} modeling command(s) failed, e.g. {failed[0][:8]}")
+
+
 def _eval_cli(argv: list[str]) -> None:
     from wildfire.evaluation.cli import main
 
@@ -542,6 +580,7 @@ def _model_names(split: str) -> list[str]:
 def _predict_learned(split: str, test: list[str]) -> None:
     import yaml
 
+    argvs: list[list[str]] = []
     for name in _eval_learned(split):
         cfg = DATA / "logs" / f"learned_{split}_{name}.yaml"
         cfg.write_text(
@@ -553,7 +592,7 @@ def _predict_learned(split: str, test: list[str]) -> None:
                 }
             )
         )
-        _model_cli(
+        argvs.append(
             [
                 "predict-index",
                 "--index",
@@ -568,6 +607,7 @@ def _predict_learned(split: str, test: list[str]) -> None:
                 *test,
             ]
         )
+    _model_cli_many(argvs)
 
 
 _RUN_SEED = re.compile(r"^(?P<base>.+?)(?P<seed>_s\d+)?$")
@@ -754,10 +794,11 @@ def step_ablate() -> None:
     for split, split_path in SPLITS.items():
         test = json.loads(split_path.read_text())["test"]
         runs = _ablation_runs(split)
+        argvs: list[list[str]] = []
         for name, (run, modality) in runs.items():
             cfg = DATA / "logs" / f"ablate_{name}.yaml"
             cfg.write_text(yaml.safe_dump({"run_dir": str(run), "name": name, "drop": [modality]}))
-            _model_cli(
+            argvs.append(
                 [
                     "predict-index",
                     "--index",
@@ -772,6 +813,7 @@ def step_ablate() -> None:
                     *test,
                 ]
             )
+        _model_cli_many(argvs)
         full = [f"{n}-{split}" for n in _eval_learned(split) if re.sub(r"_s\d+$", "", n) in ABLATE]
         exp = DATA / "evaluations" / f"exp_ablate_{split}"
         (exp / "records.jsonl").unlink(missing_ok=True)
@@ -870,6 +912,12 @@ def step_horizons() -> None:
                 {"run_dir": str(run), "name": f"{name}-{split}", "feature_root": str(DATA)}
             ))  # fmt: skip
             rolled.append((f"{name}-{split}", "learned", cfg))
+        argvs: list[list[str]] = []
+        for name, kind, cfg in rolled:
+            rcfg = DATA / "logs" / f"rollout_{name}.yaml"
+            rcfg.write_text(yaml.safe_dump(
+                {"base_model": kind, "base_params": yaml.safe_load(cfg.read_text())}
+            ))  # fmt: skip
         for h in MULTI_HORIZONS:
             for name, kind, cfg in direct:
                 margs = ["--model", kind]
@@ -877,16 +925,14 @@ def step_horizons() -> None:
                     margs += ["--model-config", str(buf)]
                 elif cfg is not None:
                     margs += ["--model-config", str(cfg)]
-                _model_cli(["predict-index", "--index", str(INDEX), "--horizon-h", str(h),
-                            *margs, "--scenes", *test])  # fmt: skip
-            for name, kind, cfg in rolled:
+                argvs.append(["predict-index", "--index", str(INDEX), "--horizon-h", str(h),
+                              *margs, "--scenes", *test])  # fmt: skip
+            for name, _, _ in rolled:
                 rcfg = DATA / "logs" / f"rollout_{name}.yaml"
-                rcfg.write_text(yaml.safe_dump(
-                    {"base_model": kind, "base_params": yaml.safe_load(cfg.read_text())}
-                ))  # fmt: skip
-                _model_cli(["predict-index", "--index", str(INDEX), "--horizon-h", str(h),
-                            "--model", "rollout", "--model-config", str(rcfg),
-                            "--scenes", *test])  # fmt: skip
+                argvs.append(["predict-index", "--index", str(INDEX), "--horizon-h", str(h),
+                              "--model", "rollout", "--model-config", str(rcfg),
+                              "--scenes", *test])  # fmt: skip
+        _model_cli_many(argvs)
         names = {24: [n for n, _, _ in direct] + [n for n, _, _ in rolled]}
         for h in MULTI_HORIZONS:
             names[h] = [n for n, _, _ in direct] + [f"{n}-roll" for n, _, _ in rolled]
